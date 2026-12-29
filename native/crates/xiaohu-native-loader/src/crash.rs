@@ -62,41 +62,30 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 pub fn log_crash(text: &str) {
     xiaohu_native_core::logging::written();
     let text = format!("{text}\n{}", title_output());
-    let _ = std::io::stderr().write_all(&without_name(&text));
+    let _ = std::io::stderr().write_all(text.as_bytes());
     append_to_log(&text);
 }
 
 fn append_to_log(text: &str) {
     let Some(file) = LOG.get() else { return };
-    let _ = begin_entry(file, text).and_then(|()| add_to_file(file, "\n"));
+    begin_entry(file, text);
+    add_to_file(file, "\n");
 }
 
 /// An entry's time and process, and `text`. Whoever began it ends it with an
 /// empty line.
-fn begin_entry(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn begin_entry(file: &std::path::Path, text: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    add_to_file(file, &format!("unix time {now}, process {}\n{text}", std::process::id()))
+    add_to_file(file, &format!("unix time {now}, process {}\n{text}", std::process::id()));
 }
 
-fn add_to_file(file: &std::path::Path, text: &str) -> std::io::Result<()> {
-    std::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(&without_name(text))
-}
-
-/// What was reported last of a crash that ends the program, for its own log.
-#[derive(Clone, Debug, Default)]
-pub struct Report {
-    pub text: String,
-    /// Why `crashes.log` does not have all of it.
-    pub unwritten: Option<String>,
-}
-
-static LAST_REPORT: std::sync::Mutex<Option<Report>> = std::sync::Mutex::new(None);
-
-/// (Nothing if another thread is at it: that one may be the one that crashed.)
-pub fn last_report() -> Option<Report> {
-    LAST_REPORT.try_lock().ok()?.clone()
+fn add_to_file(file: &std::path::Path, text: &str) {
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+    if let Ok(mut f) = opened {
+        let _ = f.write_all(&without_name(text));
+    }
 }
 
 /// A piece of the log without the player's Windows name, which stands in every path of theirs. (If another thread crashes at the same time it takes a
@@ -109,12 +98,9 @@ fn without_name(text: &str) -> Vec<u8> {
 }
 
 fn hidden(mask: &mut Mask, text: &str) -> Vec<u8> {
-    mask.whole(text.as_bytes())
-}
-
-/// The same as text.
-fn told(text: &str) -> String {
-    String::from_utf8_lossy(&without_name(text)).into_owned()
+    let mut out = mask.next(text.as_bytes());
+    out.append(&mut mask.rest());
+    out
 }
 
 /// The title's last debug messages, kept for crash reports.
@@ -682,9 +668,7 @@ fn throw_detail(object: usize, info: usize, image: usize) -> Option<String> {
 fn report_line(stderr: &mut impl Write, text: &mut String, line: &str) {
     text.push_str(line);
     text.push('\n');
-    let mut shown = without_name(line);
-    shown.push(b'\n');
-    let _ = stderr.write_all(&shown);
+    let _ = writeln!(stderr, "{line}");
 }
 
 /// At a title assertion the texture-request lists can show how wide a
@@ -792,10 +776,7 @@ unsafe fn report_in(what: &str, info: *const EXCEPTION_POINTERS, file: Option<&s
     // worked on is read: a fault of our own while that is done ends the
     // process, and this much is known by then.
     if let Some(file) = file {
-        let unwritten = begin_entry(file, &text).err().map(|why| why.to_string());
-        if let Ok(mut last) = LAST_REPORT.try_lock() {
-            *last = Some(Report { text: told(&text), unwritten });
-        }
+        begin_entry(file, &text);
         text.clear();
     }
     let mut line = |l: String| report_line(&mut stderr, &mut text, &l);
@@ -814,16 +795,10 @@ unsafe fn report_in(what: &str, info: *const EXCEPTION_POINTERS, file: Option<&s
         }
         let said = title_output();
         text.push_str(&said);
-        let _ = stderr.write_all(&without_name(&said));
+        let _ = stderr.write_all(said.as_bytes());
     }
     if let Some(file) = file {
-        let unwritten = add_to_file(file, &format!("{text}\n")).err().map(|why| why.to_string());
-        if let Ok(mut last) = LAST_REPORT.try_lock()
-            && let Some(last) = &mut *last
-        {
-            last.text.push_str(&told(&text));
-            last.unwritten = last.unwritten.take().or(unwritten);
-        }
+        add_to_file(file, &format!("{text}\n"));
     }
 }
 
@@ -1020,8 +995,21 @@ fn module_of(address: usize) -> Option<String> {
     // SAFETY: `module` is a loaded module; the buffer length is passed.
     let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let path = String::from_utf16_lossy(&path[..len as usize]);
-    let name = path.rsplit('\\').next().unwrap_or(&path);
-    Some(format!("{name}+{:#x}", address - module as usize))
+    behind(&path, address, module as usize)
+}
+
+/// How far `address` lies behind the beginning of the module of this path. (None where it lies before it, as Wine has been seen to answer: whoever
+/// writes a crash down must not fail over that.)
+fn behind(path: &str, address: usize, module: usize) -> Option<String> {
+    let name = path.rsplit('\\').next().unwrap_or(path);
+    Some(format!("{name}+{:#x}", address.checked_sub(module)?))
+}
+
+#[cfg(test)]
+#[test]
+fn an_address_before_its_module_is_only_a_number() {
+    assert_eq!(behind(r"C:\a folder\b.dll", 0x1_8000_1234, 0x1_8000_0000).as_deref(), Some("b.dll+0x1234"));
+    assert_eq!((behind("b.dll", 0x10, 0x10).as_deref(), behind("b.dll", 0xf, 0x10)), (Some("b.dll+0x0"), None));
 }
 
 /// What is at `address`, for an access violation there: nothing, memory
@@ -1279,10 +1267,10 @@ mod report_tests {
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("crashes.log");
         // (As it stands, and as a path in quotes has it.)
-        begin_entry(&file, &format!("panicked at {profile}\\source\\it.rs:1:2\nand {:?}\n", format!("{profile}\\other"))).unwrap();
+        begin_entry(&file, &format!("panicked at {profile}\\source\\it.rs:1:2\nand {:?}\n", format!("{profile}\\other")));
         // (And at the end of a piece.)
-        add_to_file(&file, &profile).unwrap();
-        add_to_file(&file, "\n").unwrap();
+        add_to_file(&file, &profile);
+        add_to_file(&file, "\n");
         let log = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         // (A name could be a word of the text by chance: only behind its folder does it count.)
@@ -1416,9 +1404,6 @@ mod report_tests {
         unsafe {
             report_in("unhandled exception", &info, Some(&file), true, walk);
             report_in("unhandled exception", &info, Some(&file), true, |_| Vec::new());
-            // (The same for the program's own log.)
-            let kept = last_report().unwrap();
-            assert!(kept.text.starts_with("xiaohu-native: unhandled exception 0xc0000005 at 0x0 ") && kept.text.contains(" r14 0xabcd ") && kept.unwritten.is_none(), "{kept:?}");
             // What another handler may still take is not written there.
             report_in("first-chance exception", &info, None, false, |_| Vec::new());
         }
@@ -1430,15 +1415,6 @@ mod report_tests {
         // (An empty line between two of them, as readers of the file expect.)
         assert_eq!((all.matches("unix time ").count(), all.matches("\n\nunix time ").count(), all.ends_with("\n\n")), (2, 1, true), "{all}");
         std::fs::remove_file(&file).unwrap();
-        // A file that cannot be written is told of, and nothing of the report is lost.
-        let nowhere = file.with_extension("none").join("crashes.log");
-        // (Nor does a name in what the title said last get into it.)
-        note_title_output("cannot open Z:\\home\\bob\\x.bin");
-        // SAFETY: as above.
-        unsafe { report_in("unhandled exception", &info, Some(&nowhere), true, |_| vec![0x30]) };
-        let kept = last_report().unwrap();
-        assert!(kept.text.contains(" r14 0xabcd ") && kept.text.contains("\n  #0  0x30\n") && kept.unwritten.is_some(), "{kept:?}");
-        assert!(kept.text.contains("cannot open Z:\\home\\<user>\\x.bin") && !kept.text.contains("bob"), "{kept:?}");
     }
 
     #[test]

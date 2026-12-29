@@ -42,10 +42,6 @@ pub(super) trait World: Roads {
     fn look_ahead(&self);
     /// The height of the ground below `at`; none: not loaded.
     fn ground(&self, at: Point) -> Option<f32>;
-    /// Whether the title draws its small map now; none: nobody can tell.
-    fn small_map(&self) -> Option<bool> {
-        None
-    }
 }
 
 /// Where the player stands in the bench's parking scene: the fixed start of `city`.
@@ -120,10 +116,6 @@ const UNFINISHED: Duration = Duration::from_secs(20);
 const ASK_AGAIN: Duration = Duration::from_millis(500);
 /// So long the place where it begins may take to load.
 const ARRIVING: Duration = Duration::from_secs(60);
-/// How long the small map is waited for beyond [`Plan::after`]. Without it the title is most likely in a
-/// scene of its own, and a player who is taken out of that has no interface for as long as the game runs
-/// (28 Dec 2026: three of six starts).
-const SMALL_MAP: Duration = Duration::from_secs(40);
 /// Only so far back from its end the known way may still change (metres). By the way alone, not
 /// by how far the car has come, so that it does not hang on how fast things load.
 const BACK: f32 = 250.0;
@@ -282,20 +274,9 @@ impl Course {
                 .filter(|(was, _)| flat(*was, at) < 20.0)
                 .map_or(now, |s| s.1);
             *seen = Some((at, since));
-            let waited = now - since;
-            if waited < self.plan.after {
-                return;
+            if now - since >= self.plan.after {
+                self.begin(now, world, ped, at, say);
             }
-            if world.small_map() == Some(false) {
-                if waited < self.plan.after + SMALL_MAP {
-                    return;
-                }
-                say(format!(
-                    "test drive: WITHOUT INTERFACE: the title has not drawn its small map, {:.0} s after the player came into the world; it begins all the same",
-                    waited.as_secs_f32()
-                ));
-            }
-            self.begin(now, world, ped, at, say);
             return;
         }
         if now >= self.calmed + Duration::from_millis(250) {
@@ -872,7 +853,6 @@ mod tests {
         orders: RefCell<Vec<Point>>,
         headings: RefCell<Vec<f32>>,
         looks: Cell<u32>,
-        small_map: Cell<Option<bool>>,
     }
 
     impl Fake {
@@ -893,7 +873,6 @@ mod tests {
                 orders: RefCell::default(),
                 headings: RefCell::default(),
                 looks: Cell::new(0),
-                small_map: Cell::new(None),
             }
         }
 
@@ -987,9 +966,6 @@ mod tests {
         fn ground(&self, at: Point) -> Option<f32> {
             self.ground.get().then_some(at[2])
         }
-        fn small_map(&self) -> Option<bool> {
-            self.small_map.get()
-        }
     }
 
     fn plan(to: Where, driver: bool) -> Plan {
@@ -1078,25 +1054,6 @@ mod tests {
         );
         assert!(!at(59, true, 21.0));
         assert_eq!(lines, 1);
-    }
-
-    /// The player stays in the title's own scene until that is over; if it never is, the log says what the run is without.
-    #[test]
-    fn the_player_is_taken_away_only_once_the_small_map_is_there() {
-        let begins = |comes: Option<u64>| {
-            let world = Fake::new(Map::road(41));
-            let mut course = Course::new(plan(Where::City(None), true));
-            let mut log = Vec::new();
-            let begun = (0..100).find(|&s| {
-                world.small_map.set(Some(comes.is_some_and(|at| s >= at)));
-                course.tick(Duration::from_secs(s), &world, &mut |line| log.push(line));
-                !matches!(course.stage, Stage::Waits(_))
-            });
-            (begun, has(&log, "WITHOUT INTERFACE"))
-        };
-        assert_eq!(begins(Some(5)), (Some(20), 0), "no sooner than without it");
-        assert_eq!(begins(Some(33)), (Some(33), 0));
-        assert_eq!(begins(None), (Some(60), 1));
     }
 
     #[test]

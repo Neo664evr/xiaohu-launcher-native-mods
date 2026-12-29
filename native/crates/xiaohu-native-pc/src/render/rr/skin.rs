@@ -32,11 +32,6 @@ unsafe impl Send for Kept {}
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept { pass: None, skin: None, left: Vec::new() });
 
-/// All there are ([`super::takes`]).
-pub(super) fn takes() -> Vec<ID3D12Resource> {
-    super::super::reset::at_once(&KEPT, |kept| kept.skin.take().map(|s| s.guide).into_iter().chain(kept.left.drain(..).map(|(_, old)| old)).collect()).unwrap_or_default()
-}
-
 /// `XIAOHU_NATIVE_RR_SSS_GUIDE=0` turns it off, as in Classic.
 fn wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

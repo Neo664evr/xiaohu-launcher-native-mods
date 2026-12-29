@@ -13,15 +13,8 @@ use super::engine::{block, rva};
 use super::room_left::Limit;
 use crate::title::get;
 
-/// In a page's record: how often it was taken into use, where it begins, and the last note on it. (A note says where the one before it lies, the allocator, and
-/// how often that had been used. +0x4e9b480 gives back what the notes say, as the page is taken into use again.)
+/// Counts how often a page was taken into use.
 const PAGE_TURNS: usize = 0x24;
-const PAGE_FROM: usize = 0x10;
-const NOTES: usize = 0x48;
-/// The bytes of a note.
-const NOTE: usize = 0x18;
-/// In an allocator: 0 for the graphics queue, 2 for a compute queue.
-const KIND: usize = 0x28;
 
 /// What a context's block says: the open list, the allocator, the page with the allocator's note, and the page in use.
 ///
@@ -77,14 +70,11 @@ impl Kept {
 pub(super) struct Left {
     base: usize,
     least: [AtomicU32; 2],
-    /// How often a page got a second one, and how often it had its own again instead ([`Left::takes`]).
-    twice: AtomicU64,
-    again: AtomicU64,
 }
 
 impl Left {
     pub(super) fn new(base: usize) -> Left {
-        Left { base, least: [const { AtomicU32::new(u32::MAX) }; 2], twice: AtomicU64::new(0), again: AtomicU64::new(0) }
+        Left { base, least: [const { AtomicU32::new(u32::MAX) }; 2] }
     }
 
     /// Goes through the free ones, which the engine chains by number. (Others take and give meanwhile: the count is about right.)
@@ -122,8 +112,7 @@ impl Left {
         }
     }
 
-    /// How many are noted on pages. All of them after a while, and that is no want of them: a page gives its own back as it is used again, and only then does
-    /// its context take one. What would be one is [`Self::takes`]'s to say.
+    /// How many are noted on pages. Nearly all of them after a while: a page keeps its own until it is used again.
     ///
     /// # Safety
     /// As [`Self::free`].
@@ -132,72 +121,8 @@ impl Left {
             let least = self.least[kind].load(Relaxed);
             // SAFETY: the caller's.
             let (n, all) = unsafe { self.free(kind) }?;
-            (least != u32::MAX).then(|| Limit::new(name, (all - n).into(), all.saturating_sub(least).into(), all.into()).may_be_full())
+            (least != u32::MAX).then(|| Limit::new(name, (all - n).into(), all.saturating_sub(least).into(), all.into()).to_the_last())
         })
-    }
-
-    /// The allocator that was taken on page `page` for a queue of this kind since the page was last taken into use, if one was.
-    ///
-    /// # Safety
-    /// As [`Self::free`]; `page` is the record of a page in use by a context this thread has. (Nobody else writes its notes then.)
-    unsafe fn noted(&self, page: usize, kind: usize) -> Option<usize> {
-        /// More notes than a page has. (Its record is the engine's, and so is what they say.)
-        const MANY: usize = 16;
-        // SAFETY: the caller's: a page's memory is there for good, and so are the allocators its notes name.
-        unsafe {
-            let from = get::<usize>(page + PAGE_FROM);
-            if from == 0 {
-                return None;
-            }
-            // (At the very end lies the note of one the context brought along from the page before. That one was taken there.)
-            let brought = (from + get::<u32>(self.base + rva::PAGE_BYTES) as usize).checked_sub(NOTE)?;
-            let mut at = get::<usize>(page + NOTES);
-            for _ in 0..MANY {
-                if !(from..=brought).contains(&at) {
-                    return None;
-                }
-                let object = get::<usize>(at + 8);
-                if object == 0 {
-                    return None;
-                }
-                if at != brought && get::<u32>(object + KIND) == [0, 2][kind] {
-                    return Some(object);
-                }
-                at = get(at);
-            }
-            None
-        }
-    }
-
-    /// The engine is about to take a list, behind [`Kept::takes`]. If the context has no allocator now it takes one, and if its page has one already, that is one
-    /// too many: there are as many as pages, so another page will find none and the engine calls nothing at all (+0x188430). That is counted. And
-    /// where none is left right now, the page's own is taken again, as at a segment's end that lets the context keep it.
-    ///
-    /// # Safety
-    /// As [`says`], and as [`Self::free`].
-    pub(super) unsafe fn takes(&self, b: usize, compute: bool) {
-        let kind = usize::from(compute);
-        // SAFETY: the caller's.
-        unsafe {
-            let [_, 0, _, page] = says(b) else { return };
-            if page == 0 {
-                return;
-            }
-            let Some(object) = self.noted(page, kind) else { return };
-            if self.twice.fetch_add(1, Relaxed) == 0 {
-                tracing::warn!("PC renderer: a page of the frames' memory gets a second allocator, of which there are as many as pages");
-            }
-            if matches!(self.free(kind), Some((0, _))) {
-                ((b + block::OBJECT) as *mut usize).write(object);
-                ((b + block::NOTED) as *mut usize).write(page);
-                self.again.fetch_add(1, Relaxed);
-            }
-        }
-    }
-
-    /// How often a page got a second one, and how often it had its own again as none was left.
-    pub(super) fn counts(&self) -> [(&'static str, u64); 2] {
-        [("allocators_twice_on_a_page", self.twice.load(Relaxed)), ("allocators_taken_again", self.again.load(Relaxed))]
     }
 
     /// # Safety
@@ -302,70 +227,12 @@ mod tests {
             left.look();
             let line = left.line();
             assert!(line.contains("graphics 3 of 5 free, 2 at the least; compute none"), "{line}");
-            assert_eq!(left.limits(), [Some(Limit::new("allocators_graphics", 2, 3, 5).may_be_full()), None]);
+            assert_eq!(left.limits(), [Some(Limit::new("allocators_graphics", 2, 3, 5).to_the_last()), None]);
             // None at all before the first are chained is not the least there was.
             let left = Left::new(base.wrapping_sub(rva::OBJECTS_NUMBER));
             (of(rva::OBJECTS[0]) as *mut [usize; 2]).write([objects.as_ptr() as usize, 5]);
             left.look();
             assert_eq!(left.limits(), [None, None]);
         }
-    }
-
-    #[test]
-    fn a_second_one_on_a_page_is_seen_and_with_none_left_the_first_is_taken_again() {
-        const PAGE: usize = 0x100;
-        // Two allocators: the first of the graphics queue's kind, the other of the compute queue's.
-        let mut objects = [[0u32; 12]; 2];
-        objects[1][KIND / 4] = 2;
-        let object = |n: usize| objects.as_ptr() as usize + 0x30 * n;
-        let (mut image, mut block, mut record, mut memory) = (vec![0u64; 24], vec![0u64; 0x20], vec![0u64; 11], vec![0u64; PAGE / 8]);
-        let (base, b, page, from) = (image.as_mut_ptr() as usize, block.as_mut_ptr() as usize, record.as_mut_ptr() as usize, memory.as_mut_ptr() as usize);
-        // SAFETY: words of the test's memory, here and below.
-        let put = |at: usize, what: usize| unsafe { (at as *mut usize).write(what) };
-        let of = |rva: usize| base + rva - rva::OBJECTS_NUMBER;
-        // One of each kind, and of the graphics queue's one is free.
-        put(of(rva::OBJECTS_NUMBER), 1 | PAGE << 32);
-        put(of(rva::OBJECTS[0]), objects.as_ptr() as usize);
-        put(b + block::PAGE, page);
-        put(page + PAGE_FROM, from);
-        let left = Left::new(base.wrapping_sub(rva::OBJECTS_NUMBER));
-        let taken = || {
-            let twice = left.twice.load(Relaxed);
-            // SAFETY: a block, a page and variables as the engine has them.
-            unsafe { left.takes(b, false) };
-            // SAFETY: as above.
-            (left.twice.load(Relaxed) - twice, unsafe { get::<usize>(b + block::OBJECT) })
-        };
-        assert_eq!(taken(), (0, 0), "a page without a note");
-        // What is not filled in yet names nothing to look at.
-        put(page + NOTES, from + 0x40);
-        assert_eq!(taken(), (0, 0), "a note without an allocator");
-        put(page + PAGE_FROM, 0);
-        put(page + NOTES, 0);
-        assert_eq!(taken(), (0, 0), "a page without memory");
-        put(page + PAGE_FROM, from);
-        // One the context brought along as it went on to this page (its note lies at the end), and one of the other kind.
-        let (end, other, own) = (from + PAGE - NOTE, from + 0x20, from + 0x40);
-        put(page + NOTES, other);
-        put(other, end);
-        put(other + 8, object(1));
-        put(end, 0);
-        put(end + 8, object(0));
-        assert_eq!(taken(), (0, 0), "neither was taken on it for this queue");
-        // One that was: it is seen, and with one left nothing else happens.
-        put(page + NOTES, own);
-        put(own, other);
-        put(own + 8, object(0));
-        assert_eq!(taken(), (1, 0));
-        // With none left the page's own is taken again.
-        put(of(rva::OBJECTS[0]) + 8, 1);
-        assert_eq!(taken(), (1, object(0)));
-        // SAFETY: as above.
-        assert_eq!(unsafe { get::<usize>(b + block::NOTED) }, page);
-        assert_eq!((taken(), left.again.load(Relaxed)), ((0, object(0)), 1), "who has one takes none");
-        // A note that lies nowhere on the page ends the search.
-        put(b + block::OBJECT, 0);
-        put(page + NOTES, 0x10);
-        assert_eq!(taken(), (0, 0));
     }
 }

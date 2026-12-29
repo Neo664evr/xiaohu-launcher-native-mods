@@ -76,9 +76,7 @@ const COMPARES: &[u8] = include_bytes!("../../shaders/sampler_compares.dxil");
 const FILE: &str = "places.bin";
 const HEAD: &[u8; 8] = b"places 2";
 /// So many times. Of a start in company two are spent, one by the process that only compiles, and after the second start in a row all is kept anew.
-/// Setups alone, with no start of the game between them, spend one each, and the last is not theirs to ask ([`settle`]): with four of them the fourth setup
-/// beside an overlay did nothing any more, and neither did the next one without. One that read wrong cannot be asked again, so there have to be more.
-const SPARES: usize = 12;
+const SPARES: usize = 4;
 /// What it read in the last start, if that was not what it should.
 const WRONG: &str = "places.wrong";
 
@@ -608,24 +606,6 @@ mod tests {
         // Nothing is left to ask: that is for the game to mend.
         write(&s.folder, &[]).unwrap();
         assert!(s.start(1, true).is_err() && s.start(1, false).is_ok() && s.start(1, true).is_ok());
-        std::fs::remove_dir_all(&s.folder).unwrap();
-    }
-
-    /// The player tries again and again, with the overlay and then without: the first setup without it goes through, and all is there again.
-    #[test]
-    fn many_setups_beside_an_overlay_do_not_shut_out_the_one_without() {
-        let mut s = Starts::new("places-setups");
-        // (What 4.0.0 wrote down has four: the first start in no company makes the rest.)
-        let four = listed(&std::fs::read(s.folder.join(FILE)).unwrap()).unwrap()[..4].to_vec();
-        write(&s.folder, &four).unwrap();
-        assert!(s.start(0, true).is_ok());
-        for _ in 0..3 {
-            for _ in 0..SPARES - 2 {
-                assert!(s.start(1, true).is_err());
-            }
-            assert!(s.start(0, true).is_ok() && s.kept == 0);
-            assert_eq!(listed(&std::fs::read(s.folder.join(FILE)).unwrap()).unwrap().len(), SPARES);
-        }
         std::fs::remove_dir_all(&s.folder).unwrap();
     }
 

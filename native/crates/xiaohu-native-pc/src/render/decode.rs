@@ -144,15 +144,6 @@ pub(crate) struct BufferView {
 }
 
 impl BufferView {
-    /// All of it, as a row of words, with where the card has its bytes now (`va`: a buffer can move): two views with the same one show the same.
-    pub(crate) fn row(&self, va: u64) -> [u32; 10] {
-        let (format, texel) = match self.form {
-            Form::Raw => (u32::MAX, 0),
-            Form::Typed { format, texel } => (format, texel),
-        };
-        [self.address as u32, (self.address >> 32) as u32, self.count, self.shift, self.stride, u32::from(self.unordered), format, texel, va as u32, (va >> 32) as u32]
-    }
-
     /// The bytes of them that are the title's view (a read typed one shows some more).
     pub(crate) fn own_bytes(&self) -> u64 {
         match self.form {

@@ -59,11 +59,6 @@ static PICTURE: AtomicU64 = AtomicU64::new(0);
 static ANY: AtomicBool = AtomicBool::new(false);
 static PANES: Mutex<Vec<Arc<Pane>>> = Mutex::new(Vec::new());
 static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
-/// The thread ended, since its panels broke too often: nobody closes anything any more, so nothing counts as open.
-static GONE: AtomicBool = AtomicBool::new(false);
-/// Whether the menu is open is there once in a program: the tests that open it, or say that it is closed, take turns.
-#[cfg(test)]
-static ALONE: Mutex<()> = Mutex::new(());
 
 /// What the thread hears of.
 enum Event {
@@ -128,12 +123,12 @@ pub(crate) fn pc() -> String {
 
 /// The menu or the achievements' page is open: pads, keys and the mouse are its own.
 pub fn open() -> bool {
-    (OPEN.load(Relaxed) || awards_page::is_open()) && !GONE.load(Relaxed)
+    OPEN.load(Relaxed) || awards_page::is_open()
 }
 
 /// Whether there is anybody to paint panels and to close them again.
 pub(crate) fn there_are_any() -> bool {
-    THREAD.get().is_some() && !GONE.load(Relaxed)
+    THREAD.get().is_some()
 }
 
 /// Opens the menu.
@@ -191,26 +186,6 @@ pub fn load(settings: std::path::PathBuf) {
     f1::load(settings);
 }
 
-/// The key that opens the menu beside F1 and F10, which always do, so that nobody is locked out; nought: none.
-static MENU_KEY: AtomicU8 = AtomicU8::new(0);
-
-/// The player chose that key. The game hears nothing of it any more.
-pub(crate) fn set_menu_key(vk: u8) {
-    MENU_KEY.store(vk, Relaxed);
-    xiaohu_native_input::keep_key_back(vk);
-}
-
-fn is_menu_key(vk: usize) -> bool {
-    matches!(MENU_KEY.load(Relaxed), key if key != 0 && usize::from(key) == vk)
-}
-
-/// Alt+F4: it closes the game whatever is open. (Windows makes that wish of the key, so the message has to come to it.)
-fn closes(message: u32, wparam: usize, lparam: isize) -> bool {
-    const F4: usize = 0x73;
-    const ALT: isize = 1 << 29;
-    message == WM_SYSKEYDOWN && wparam == F4 && lparam & ALT != 0
-}
-
 /// A message for the game's window. True: it was for a panel, and Windows has nothing more to do with it.
 pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F1: usize = 0x70;
@@ -221,7 +196,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F10: usize = 0x79;
     const STILL_DOWN: isize = 1 << 30;
     const IN_THE_MAKING: usize = 0xE5;
-    if THREAD.get().is_none() || closes(message, wparam, lparam) {
+    if THREAD.get().is_none() {
         return false;
     }
     // (The input method has the key: what comes of it is [`typed`]. When it goes up it is an ordinary one.)
@@ -265,7 +240,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if open() || matches!(wparam, F1 | F10) || is_menu_key(wparam) => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if open() || matches!(wparam, F1 | F10) => {
             if !again {
                 key(true);
             }
@@ -275,7 +250,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             key(false);
             true
         }
-        WM_KEYUP | WM_SYSKEYUP if open() || matches!(wparam, F1 | F2 | F3 | F9 | F10) || is_menu_key(wparam) => {
+        WM_KEYUP | WM_SYSKEYUP if open() || matches!(wparam, F1 | F2 | F3 | F9 | F10) => {
             key(false);
             true
         }
@@ -344,7 +319,6 @@ fn which(wparam: usize, lparam: isize) -> u8 {
 fn wanted(keys: &[u8]) -> u32 {
     let of = |&vk: &u8| match vk {
         0x70 | 0x79 => f1::TOGGLE,
-        key if is_menu_key(key.into()) => f1::TOGGLE,
         0x26 => f1::UP,
         0x28 => f1::DOWN,
         0x25 => f1::LEFT,
@@ -435,11 +409,6 @@ struct Panels {
     picture: [u32; 2],
 }
 
-/// Whether `what` came to its end. (What broke stands in the panic's own message.)
-fn survives(what: impl FnOnce()) -> bool {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(what)).is_ok()
-}
-
 impl Panels {
     /// How often the menu looks at pads and the mouse while it is open, and at pads that might open it.
     const OPEN: Duration = Duration::from_millis(10);
@@ -448,9 +417,6 @@ impl Panels {
     const FIGURES: Duration = overlay::EVERY;
 
     fn run(mut self, heard: &Receiver<Event>) {
-        /// So often a panel may break before there are none any more.
-        const BREAKS: u32 = 3;
-        let mut broke = 0;
         loop {
             let look = if open() { Self::OPEN } else { Self::CLOSED };
             let next = self.next.into_iter().chain(self.notices.until()).min();
@@ -461,26 +427,7 @@ impl Panels {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            if survives(|| self.turn(event, Instant::now())) {
-                continue;
-            }
-            // (Nobody else closes the menu, and as long as it counts as open the game has neither keys nor pads.)
-            OPEN.store(false, Relaxed);
-            ANY.store(false, Release);
-            lock(&PANES).clear();
-            survives(f1::close_broken);
-            // (The achievements' page counts as open too, and what is typed goes to whoever asked for it last.)
-            survives(|| awards_page::go(awards_page::Go::Back, false));
-            if self.typing {
-                crate::system::window::takes_text(false);
-            }
-            self = Panels::default();
-            broke += 1;
-            tracing::error!("panels: one of them broke; the menu is closed{}", if broke == BREAKS { ", and there are none any more until the next start" } else { "" });
-            if broke == BREAKS {
-                GONE.store(true, Relaxed);
-                return;
-            }
+            self.turn(event, Instant::now());
         }
     }
 
@@ -645,42 +592,15 @@ mod tests {
 
     #[test]
     fn keys_and_pads_ask_the_menu() {
-        let _alone = lock(&ALONE);
         assert_eq!((wanted(&[0x70]), wanted(&[0x26, 0x0d]), wanted(b"W")), (f1::TOGGLE, f1::UP | f1::CONFIRM, 0));
         const RIGHT: isize = 1 << 24;
         assert_eq!([which(0x11, 0), which(0x11, RIGHT), which(0x12, RIGHT), which(b'Q'.into(), RIGHT)], [0xa2, 0xa3, 0xa5, b'Q']);
         // (The left and the right one have places of their own on every keyboard.)
         assert_eq!([which(0x10, 0x2a << 16), which(0x10, 0x36 << 16)], [0xa0, 0xa1]);
-        // The player's own key, beside the two and never in their place.
-        const INSERT: u8 = 0x2D;
-        assert_eq!(wanted(&[INSERT]), 0);
-        set_menu_key(INSERT);
-        assert_eq!([wanted(&[INSERT]), wanted(&[0x70]), wanted(&[0x79]), wanted(&[0x24])], [f1::TOGGLE, f1::TOGGLE, f1::TOGGLE, 0]);
-        set_menu_key(0);
-        assert_eq!([wanted(&[INSERT]), wanted(&[0])], [0; 2]);
         // Without the thread nobody would close it again.
         assert!([0x70, 0x79].iter().all(|&key| !message(WM_KEYDOWN, key, 0)) && !open());
         asked(Asked::Menu);
         assert!(!open());
-        // Nor when it has ended: whatever is still said to be open, the player has the keys.
-        OPEN.store(true, Relaxed);
-        assert!(open());
-        GONE.store(true, Relaxed);
-        let locked = open();
-        GONE.store(false, Relaxed);
-        OPEN.store(false, Relaxed);
-        assert!(!locked);
-    }
-
-    #[test]
-    fn alt_and_f4_is_never_a_panels_key_and_a_panel_that_breaks_is_heard_of() {
-        const ALT: isize = 1 << 29;
-        assert!(closes(WM_SYSKEYDOWN, 0x73, ALT));
-        // F4 alone is the frame rate's, F10 comes as one of the system's keys without Alt, and Alt+F9 is ours.
-        assert!(!closes(WM_KEYDOWN, 0x73, 0) && !closes(WM_SYSKEYDOWN, 0x79, 0) && !closes(WM_SYSKEYDOWN, 0x78, ALT));
-        let mut done = false;
-        assert!(survives(|| done = true) && done);
-        assert!(!survives(|| panic!("the test's own: a panel broke")));
     }
 
     #[test]

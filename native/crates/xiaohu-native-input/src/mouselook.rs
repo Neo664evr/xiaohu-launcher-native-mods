@@ -910,44 +910,20 @@ fn raw_mouse_still_ours(ours: *mut std::ffi::c_void) -> bool {
 /// active, raw input is registered on the game window and `WM_INPUT` counts are
 /// gathered while captured. Every message goes on to the window.
 pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_INPUT, WM_SETFOCUS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT;
     if !installed() || hwnd.is_null() || RAW_THREAD_ACTIVE.load(Ordering::Acquire) {
         return;
     }
     // The window with the focus (the title's or the one shown in), on its
-    // own thread; again only when the focus moves to another of ours, or
-    // comes back and somebody else has the mouse by then.
+    // own thread; again only when the focus moves to another of ours.
     // SAFETY: a plain query.
     let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    if foreground == hwnd {
-        if RAW_WINDOW.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize {
-            register_raw(hwnd);
-        } else if message == WM_SETFOCUS {
-            regain_raw(hwnd, now_us());
-        }
+    if foreground == hwnd && RAW_WINDOW.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize {
+        register_raw(hwnd);
     }
     if message == WM_INPUT && CAPTURED.load(Ordering::Relaxed) {
         raw_input(lparam);
     }
-}
-
-/// Takes the mouse's raw input back for the game's window when another part of
-/// the process (an overlay) registered it since; at most once a second, so that
-/// two who both want it do not fight. (Taken over from NOTICE#28.)
-fn regain_raw(hwnd: *mut std::ffi::c_void, now: u64) {
-    const EVERY_US: u64 = 1_000_000;
-    /// When it was last taken back (0: never).
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let last = LAST.load(Ordering::Relaxed);
-    if last != 0 && now.saturating_sub(last) < EVERY_US {
-        return;
-    }
-    if registered_raw_devices().is_none_or(|devices| mouse_owner(&devices, hwnd) == MouseOwner::Ours) {
-        return;
-    }
-    LAST.store(now, Ordering::Relaxed);
-    tracing::info!("mouse aiming: somebody else had the raw mouse input when the focus came back");
-    register_raw(hwnd);
 }
 
 fn register_raw(hwnd: *mut std::ffi::c_void) {
@@ -2188,34 +2164,6 @@ mod tests {
         assert!(window_class(theirs as usize).eq_ignore_ascii_case("static"));
         assert!(register_mouse(std::ptr::null_mut(), RIDEV_REMOVE));
         assert_eq!(mouse_owner(&registered_raw_devices().unwrap(), ours), MouseOwner::Unregistered);
-        // SAFETY: the windows made above, on this thread.
-        unsafe {
-            DestroyWindow(ours);
-            DestroyWindow(theirs);
-        }
-    }
-
-    /// With the focus back the game's window takes the mouse from whoever
-    /// registered it since, but not twice within a second.
-    #[test]
-    fn the_games_window_takes_the_raw_mouse_back_once_a_second() {
-        use windows_sys::Win32::UI::Input::{RIDEV_INPUTSINK, RIDEV_REMOVE};
-        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
-        let _serial = RAW_INPUT_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let (ours, theirs) = (message_window(), message_window());
-        let is_ours = || mouse_owner(&registered_raw_devices().unwrap(), ours) == MouseOwner::Ours;
-        // Ours already: nothing is taken, and no second begins.
-        assert!(register_mouse(ours, 0));
-        super::regain_raw(ours, 1);
-        assert!(register_mouse(theirs, RIDEV_INPUTSINK));
-        super::regain_raw(ours, 2);
-        assert!(is_ours());
-        assert!(register_mouse(theirs, RIDEV_INPUTSINK));
-        super::regain_raw(ours, 1_000_001);
-        assert!(!is_ours());
-        super::regain_raw(ours, 1_000_002);
-        assert!(is_ours());
-        assert!(register_mouse(std::ptr::null_mut(), RIDEV_REMOVE));
         // SAFETY: the windows made above, on this thread.
         unsafe {
             DestroyWindow(ours);

@@ -239,6 +239,9 @@ struct Context(Handle, unsafe extern "C" fn(Handle) -> i32);
 
 impl Drop for Context {
     fn drop(&mut self) {
+        if super::crash::is_gone() {
+            return;
+        }
         // SAFETY: made by the library, and nobody else has it.
         let code = unsafe { (self.1)(self.0) };
         if code != 0 {
@@ -399,6 +402,9 @@ impl Proxy {
     /// # Safety
     /// `list` is open and draws the window's buffer; the textures are at home, and live until it has run.
     pub(super) unsafe fn tells(&self, list: &ID3D12GraphicsCommandList7, id: u64, work: Option<Work>) {
+        if super::crash::is_gone() {
+            return;
+        }
         let now = &mut *self.now.borrow_mut();
         now.id = id as u32;
         // (A picture no tick made may have come between two that one did, with a number above the second's: the library wants them to rise.)

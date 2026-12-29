@@ -45,37 +45,22 @@ pub(super) fn filling(size: Size, screen: Size, most: Option<u64>) -> Size {
     fit.max_by_key(|&of| pixels(of)).unwrap_or(size)
 }
 
-/// `screen` itself if it is not 16:9 and stands among the offered output sizes, so a screen like
-/// 3840x1600, 2880x1800 or 3840x1200 is not capped to a shorter 16:9 size by [`listed`] before
-/// [`filling`].
-pub(super) fn offered_non_16_9(screen: Size) -> Option<Size> {
-    if screen.0 == 0 || screen.1 == 0 || alike(screen, (16, 9)) {
-        return None;
-    }
-    SETTINGS
-        .iter()
-        .filter(|s| matches!(s.target, Target::OutputSize { .. }))
-        .flat_map(|s| s.choices)
-        .map(|c| size_of(c.value))
-        .find(|&of| of == screen)
-}
-
 /// The shape's name in the row, for a picture that is not 16:9.
 pub(super) fn name(size: Size) -> Option<&'static str> {
     [("16:10", (16, 10)), ("21:9", (64, 27)), ("32:9", (32, 9)), ("4:3", (4, 3)), ("3:2", (3, 2))].into_iter().find(|&(_, of)| alike(size, of)).map(|(name, _)| name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Shape {
+pub(super) struct Shape {
     /// What the engine makes.
-    pub(crate) output: Size,
+    pub(super) output: Size,
     /// What the window is for if that is smaller.
-    pub(crate) smaller: Option<Size>,
+    pub(super) smaller: Option<Size>,
 }
 
 /// The picture for the size the player chose, another shape for it (0: none) and how much larger the engine is to make it. `small`: the engine has
 /// the smaller console's settings. What was asked for and cannot be is said.
-pub(crate) fn shape(chosen: Size, aspect: usize, factor: f64, small: bool) -> (Shape, Option<String>) {
+pub(super) fn shape(chosen: Size, aspect: usize, factor: f64, small: bool) -> (Shape, Option<String>) {
     let plain = |output| Shape { output, smaller: None };
     let row = aspect.checked_sub(1).filter(|&i| i < 5);
     let (size, mut why) = match (row, RESHAPED.iter().find(|(of, _)| *of == chosen)) {
@@ -182,16 +167,5 @@ mod tests {
     fn a_shape_has_the_rows_name() {
         let of = [(1920, 1080), (3440, 1440), (2560, 1080), (3840, 1600), (5120, 1440), (3840, 1080), (1920, 1200), (2160, 1440), (1600, 1200), (3840, 1200)];
         assert_eq!(of.map(name), [None, Some("21:9"), Some("21:9"), Some("21:9"), Some("32:9"), Some("32:9"), Some("16:10"), Some("3:2"), Some("4:3"), None]);
-    }
-
-    #[test]
-    fn a_non_16_9_screen_among_the_offered_sizes_is_kept_whole() {
-        for screen in [(3840, 1600), (2880, 1800), (2880, 1920), (3840, 1200), (3440, 1440), (5120, 1440)] {
-            assert_eq!(offered_non_16_9(screen), Some(screen), "{screen:?}");
-        }
-        // Every 16:9 screen (including ones not in TITLE_SIZES) stays on the listed() path.
-        for screen in [(1920, 1080), (2560, 1440), (3840, 2160), (1600, 900), (1366, 768), (3000, 1500), (0, 0)] {
-            assert_eq!(offered_non_16_9(screen), None, "{screen:?}");
-        }
     }
 }

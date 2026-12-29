@@ -7,8 +7,12 @@
 //! It is given each frame's picture without the interface, and keeps the frame before's itself, with its depth and movements. Everything rests at home
 //! ([`generate::Lie::Home`]) between lists. Only by name (`frame_generator = mvfg`): nobody who leaves it open gets it.
 //!
-//! The finer form of the passes makes the pictures; `XIAOHU_NATIVE_MVFG_FINE=0`: the plain one, as Classic has it. `XIAOHU_NATIVE_MVFG_FEWER_PASSES=1`: a picture in 6 passes in the place of 16, the same
+//! `XIAOHU_NATIVE_MVFG_FINE=1`: the finer form of the passes. `XIAOHU_NATIVE_MVFG_FEWER_PASSES=1`: a picture in 6 passes in the place of 16, the same
 //! picture. `XIAOHU_NATIVE_MVFG_OFF`: rules left out for comparing ([`rules`]). `XIAOHU_NATIVE_MVFG_SHOTS=<n>`: what it makes, as files ([`shots`]).
+//!
+//! Its lists are for either queue, the engine's or one for programs alone (`XIAOHU_NATIVE_FG_COMPUTE=1`): programs, copies and turns that both know, no
+//! clears. All it keeps from the frame before is its own, written and read by its own lists alone, whose order whoever sends them sees to; of the engine's
+//! copies it keeps nothing, so they may be other textures in each frame.
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -91,12 +95,6 @@ const _: () = assert!(size_of::<Constants>() == CONSTANTS as usize * 4);
 
 fn asked(name: &str) -> bool {
     xiaohu_native_core::switch::on(name)
-}
-
-/// The finer form, unless somebody wants the plain one: that was made for the one picture in the middle, and at 3x mixes the unmoved picture in along the edges.
-fn fine() -> bool {
-    const NAME: &str = "XIAOHU_NATIVE_MVFG_FINE";
-    std::env::var_os(NAME).is_none() || asked(NAME)
 }
 
 /// The rules left out: names with commas between (nogap, noedge, noshade, nocore, noboth, nofringe), and `mvflip` for movements that point the other way.
@@ -190,7 +188,7 @@ fn programs(device: &ID3D12Device) -> Made {
         return made;
     }
     let began = std::time::Instant::now();
-    let all = Programs::new(device, fine(), asked("XIAOHU_NATIVE_MVFG_FEWER_PASSES")).map(Arc::new);
+    let all = Programs::new(device, asked("XIAOHU_NATIVE_MVFG_FINE"), asked("XIAOHU_NATIVE_MVFG_FEWER_PASSES")).map(Arc::new);
     match &all {
         Ok(p) => tracing::info!(
             "frame generation: MVFG's programs are made in {} ms: {}, a picture in {} passes{}",
@@ -219,11 +217,6 @@ pub(super) fn ready(device: &ID3D12Device) -> bool {
     let begun = std::thread::Builder::new().name("pc-mvfg".into()).spawn(move || drop(programs(&device)));
     // (Without the thread they are made where they are first used.)
     begun.is_err()
-}
-
-/// Its programs are not to be had on this card, whatever the pictures are like.
-pub(super) fn never(device: &ID3D12Device) -> bool {
-    made(device).is_some_and(|made| made.is_err())
 }
 
 impl Programs {
@@ -332,7 +325,7 @@ struct Before {
     there: bool,
     /// The place of the next list among [`RUNS`].
     run: u32,
-    /// Brings the depth to the movements' size, where those are as large as the output.
+    /// Brings the depth to the movements' size, where those are as large as the output, and into a plain texture of numbers ([`Context::with`]).
     depth: Option<(Pass, ID3D12Resource)>,
     shots: Option<shots::Shots>,
 }
@@ -381,10 +374,12 @@ fn alike(a: &ID3D12Resource, b: &ID3D12Resource) -> bool {
 
 impl Context {
     pub(super) fn new(device: &ID3D12Device, of: For, marks: u32) -> Result<Context, String> {
-        Context::with(programs(device)?, of, marks)
+        Context::with(programs(device)?, of, marks, asked("XIAOHU_NATIVE_FG_COMPUTE"))
     }
 
-    fn with(programs: Arc<Programs>, of: For, marks: u32) -> Result<Context, String> {
+    /// `apart`: its lists go to a queue for programs. The depth is then always brought into a plain texture first: the engine's kind, with its stencil, is
+    /// made for drawing, and is better not written by copies there.
+    fn with(programs: Arc<Programs>, of: For, marks: u32, apart: bool) -> Result<Context, String> {
         let device = &programs.device.clone();
         let grid = of_marks(marks);
         if grid.contains(&0) || of.render.contains(&0) {
@@ -418,7 +413,7 @@ impl Context {
             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&views).map_err(err("MVFG's views"))?;
             (keys.ok_or("no memory for MVFG's keys")?, views, device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
         };
-        let depth = if grid == of.render {
+        let depth = if grid == of.render && !apart {
             None
         } else {
             Some((Pass::new(device, DEPTH, 4, 1, 1)?, passes::texture(device, grid, DXGI_FORMAT_R32_FLOAT)?))
@@ -459,7 +454,7 @@ impl Context {
         let into = &work.into[..work.into.len().min(MOST as usize)];
         let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
         let before = &mut *before;
-        if said.vectors_size != self.grid || (said.render != self.grid) != before.depth.is_some() {
+        if said.vectors_size != self.grid || said.render != self.grid && before.depth.is_none() {
             return Err(format!("movements of {:?} and depth of {:?} are not what it is made for ({:?})", said.vectors_size, said.render, self.grid));
         }
         let wanted = before.shots.as_mut().is_some_and(shots::Shots::goes_on);

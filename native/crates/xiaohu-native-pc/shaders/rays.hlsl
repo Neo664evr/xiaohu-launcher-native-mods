@@ -2,6 +2,7 @@
 //
 //   dxc -T cs_6_6 -E triangles -Fo rays_triangles.dxil rays.hlsl
 //   dxc -T cs_6_6 -E corners -Fo rays_corners.dxil rays.hlsl
+//   dxc -T cs_6_6 -E corners -DRADEON -Fo rays_corners_radeon.dxil rays.hlsl
 //   dxc -T cs_6_6 -E positions -Fo rays_positions.dxil rays.hlsl
 //   dxc -T cs_6_6 -E instances -Fo rays_instances.dxil rays.hlsl
 //   dxc -T cs_6_6 -E instances -DRADEON -Fo rays_instances_radeon.dxil rays.hlsl
@@ -14,7 +15,9 @@
 //
 // `corners`: positions in 8 bytes become three floats. The 32 bytes in front of the first say where counting begins (three floats), in which
 // order the axes are, and how far a step is (three floats); a position is three numbers of steps, of 24, 24 and 16 bits. One that is no number
-// or lies far out of any world is no number afterwards, which has the builder leave its triangles out, as the console's does.
+// or lies far out of any world is no number afterwards, which has the builder leave its triangles out, as the console's does. For a Radeon all such lie
+// at nought instead: a shape whose head is still loading has triangles of one point then, which no ray meets, and they are there. Those left out may not
+// come back when the structure is brought up to date, and AMD's driver may lose the card over it.
 //
 // `positions`: a structure of the console's has its triangles in it, and a program that hit one reads its corners there. A PC's keeps them to
 // itself, so they are kept beside it, in the pool all such programs share: how many geometries (one word), the first triangle of each and
@@ -78,6 +81,12 @@ void triangles(uint3 id : SV_DispatchThreadID) {
     to.Store3(12 * id.x, uint3(a.x + (a.y << 16), a.z + (b.x << 16), b.y + (b.z << 16)));
 }
 
+#ifdef RADEON
+static const uint NOWHERE = 0;
+#else
+static const uint NOWHERE = 0x7fc00000;
+#endif
+
 [RootSignature(ROOT)]
 [numthreads(64, 1, 1)]
 void corners(uint3 id : SV_DispatchThreadID) {
@@ -89,7 +98,7 @@ void corners(uint3 id : SV_DispatchThreadID) {
     float3 p = float3(low >> 8, ((high & 0xffff) << 8) + (low & 0xff), high >> 16) * far_a_step + begin;
     uint3 bits = asuint(order == 0 ? p.zyx : order == 1 ? p.yzx : p);
     // (1e10, as bits: a comparison of floats may be taken for one of numbers.)
-    to.Store3(12 * id.x, any((bits & 0x7fffffff) > 0x501502f9) ? 0x7fc00000 : bits);
+    to.Store3(12 * id.x, any((bits & 0x7fffffff) > 0x501502f9) ? NOWHERE : bits);
 }
 
 cbuffer Keeping : register(b0) {

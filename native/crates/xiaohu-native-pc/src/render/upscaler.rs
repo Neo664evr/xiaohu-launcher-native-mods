@@ -161,8 +161,6 @@ fn drawn_for(which: u32, who: Who, part: u32, chosen: Option<u32>, own: u32) -> 
 
 /// Those of ours were looked for: one that is not there will not come in this start.
 static LOOKED: AtomicBool = AtomicBool::new(false);
-/// The engine's own stays, whatever is chosen: nobody looked for any of ours.
-static KEPT: AtomicBool = AtomicBool::new(false);
 
 /// For the menu: that the one chosen is not to be had. Nothing where it works, or where nothing certain is known.
 pub(crate) fn status() -> String {
@@ -248,20 +246,10 @@ pub(super) fn is_own() -> bool {
     (*held(&TAKEN)).is_some_and(|taken| taken.who == Who::Own)
 }
 
-/// The same as far as it can be told before the engine has asked. (Without the settings' lock: whoever makes them ready has it, and wants to know.)
-pub(super) fn will_be_own() -> bool {
-    let taken = *held(&TAKEN);
-    match taken.map(|taken| taken.who) {
-        Some(who) => who == Who::Own,
-        None => KEPT.load(Relaxed) || LOOKED.load(Relaxed) && meant(ASKED.load(Relaxed), Who::there) == Who::Own,
-    }
-}
-
 /// Which one in the place of the engine's own it has, and the size it draws in for a picture so large (none: its own, or nobody has asked yet).
 pub(super) fn draws_for([width, height]: [u32; 2]) -> Option<(&'static str, [u32; 2])> {
     let Choice { who, part } = (*held(&TAKEN)).filter(|taken| taken.who != Who::Own)?;
-    let (w, h) = drawn_size(width as i32, height as i32, f32::from_bits(part));
-    Some((who.name(), [w as u32, h as u32]))
+    Some((who.name(), [width, height].map(|n| drawn(n as i32, f32::from_bits(part)) as u32)))
 }
 
 /// How long a wish stands before a reset is asked for: the card holds all the old targets until it is through with them, and somebody who goes
@@ -328,25 +316,10 @@ extern "system" fn pick() -> u32 {
 
 /// The engine draws in multiples of 8 this way.
 const GRID: i32 = 8;
-/// The title's tiled lighting lists 16-pixel tiles in a byte each side: 256 tiles (4096 pixels) at most.
-const MAX_LIT: i32 = 4096;
 
 fn drawn(output: i32, part: f32) -> i32 {
     let steps = (f64::from(output) * f64::from(part) / f64::from(GRID) + 0.5).floor() as i32;
     steps.min(output / GRID).max(1) * GRID
-}
-
-fn drawn_size(of_width: i32, of_height: i32, part: f32) -> (i32, i32) {
-    let longest = of_width.max(of_height).max(1);
-    if longest <= MAX_LIT {
-        return (drawn(of_width, part), drawn(of_height, part));
-    }
-    let scale = f64::from(part).min(f64::from(MAX_LIT) / f64::from(longest));
-    let side = |output: i32| {
-        let steps = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
-        steps.min(output / GRID).min(MAX_LIT / GRID).max(1) * GRID
-    };
-    (side(of_width), side(of_height))
 }
 
 extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width: i32, of_height: i32) -> i32 {
@@ -358,15 +331,7 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
         return said;
     }
     let part = f32::from_bits(part);
-    let (w, h) = drawn_size(of_width, of_height, part);
-    if w < drawn(of_width, part) || h < drawn(of_height, part) {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            tracing::info!(
-                "upscaler: render size for {of_width}x{of_height} is held to {w}x{h} (4096 pixels a side, the limit of the title's tiled lighting)"
-            );
-        });
-    }
+    let (w, h) = (drawn(of_width, part), drawn(of_height, part));
     // SAFETY: the two answers the engine's function has just written.
     unsafe {
         width.write(w);
@@ -383,7 +348,6 @@ extern "system" fn resetting() {
     if was != Some(wish) {
         tracing::info!("upscaler: from now on {wish}");
     }
-    super::reset::begins();
     // SAFETY: the function whose place this took; it takes nothing and answers nothing.
     let engine: extern "system" fn() = unsafe { std::mem::transmute(RESET.load(Acquire)) };
     engine();
@@ -395,9 +359,13 @@ extern "system" fn resetting() {
 /// The program of this build is mapped at `base` and nothing of it runs yet.
 pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<(), String> {
     let mode = hooks.upscaler_mode.as_ref().ok_or("the engine: the choice of the upscaler is not in the table for this build")?;
-    KEPT.store(kept, Relaxed);
     if !kept && let Some(card) = super::card::get() {
-        super::dlss::install(&card.device);
+        // (On a PC with a card of each maker NVIDIA's library is there, and would be handed the other one's device.)
+        if super::card::is_amds() && !crate::panels::on_wine() {
+            tracing::info!("DLSS: not looked for, the card is not NVIDIA's");
+        } else {
+            super::dlss::install(&card.device);
+        }
         super::fsr::install(&card.device);
         super::xess::install();
         LOOKED.store(true, Relaxed);
@@ -412,8 +380,8 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { xiaohu_native_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
-    // (Not without rays: it makes no picture then, and the engine would keep a ray for each pixel for nothing until the game ends.)
-    if asked().who == Who::Dlss && super::rr::on() {
+    // (Without rays it makes no picture, and the engine would keep a ray for each pixel for nothing: that stays until the game ends.)
+    if asked().who == Who::Dlss && super::rr::on() && super::light::rays() {
         // SAFETY: by contract.
         unsafe { super::rr::filters_off(base) };
     }
@@ -435,13 +403,6 @@ mod tests {
         assert_eq!((drawn(2560, 1.0), drawn(1440, 1.0)), (2560, 1440));
         assert_eq!((drawn(2560, 2.0 / 3.0), drawn(1440, 2.0 / 3.0)), (1704, 960));
         assert_eq!((drawn(1080, 1.0), drawn(4, 0.5)), (1080, 8));
-        // Outputs past 4096 pixels stay within the 256-tile lighting grid uniformly; <= 4096 stays untouched.
-        assert_eq!(drawn_size(5120, 1440, 1.0), (4096, 1152));
-        assert_eq!(drawn_size(5120, 2160, 1.0), (4096, 1728));
-        assert_eq!(drawn_size(5120, 1440, 2.0 / 3.0), (drawn(5120, 2.0 / 3.0), drawn(1440, 2.0 / 3.0)));
-        assert_eq!(drawn_size(3840, 2160, 1.0), (3840, 2160));
-        assert_eq!(drawn_size(2560, 1440, 1.0), (2560, 1440));
-        assert_eq!(drawn_size(1920, 1080, 1.0), (1920, 1080));
     }
 
     #[test]

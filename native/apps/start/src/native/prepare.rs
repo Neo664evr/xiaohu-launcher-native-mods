@@ -24,6 +24,8 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
+use xiaohu_native_core::Awake;
+
 use crate::steps::{self, line};
 
 /// Says for which card, driver, runtime and programs everything was made.
@@ -36,9 +38,8 @@ const LOCK: &str = "preparing.lock";
 const STOP: &str = "preparing.stop";
 /// The pipelines this driver's compiler crashes on, in the cache: a line that says for which card and driver, and one for each.
 const BROKEN: &str = "pipelines/pc/broken.txt";
-/// One of them that is not to be tried again. All others are, before the next play: also those of 4.0.0, which wrote nothing there (`native/`'s
-/// `render/broken.rs`).
-const FOR_GOOD: &str = " for good: ";
+/// With one of them that is to be tried again before the next play (`native/`'s `render/broken.rs`).
+const FOR_NOW: &str = " for now: ";
 /// The lists of the engine's pipelines in the cache: what the native program saw it create, and Xiaohu Native.
 const LISTS: [&str; 2] = ["pipelines/pc/created.bin", "pipelines/created-pipelines.bin"];
 /// What they grow by in a session that met something new here and there; the program itself sees to that much (some 600 bytes a pipeline).
@@ -62,15 +63,12 @@ const IDLE_PRIORITY_CLASS: u32 = 0x40;
 
 /// The switches that choose the forms of an NVIDIA card's programs (`native/`'s `render/nvidia.rs`), and the one for the pipelines runs usually draw with
 /// (its `render/usual.rs`).
-const FORMS: [&str; 9] = [
+const FORMS: [&str; 6] = [
     "XIAOHU_NATIVE_GROUND_PLANTS",
     "XIAOHU_NATIVE_BONED_THINGS",
     "XIAOHU_NATIVE_LEAVES",
-    "XIAOHU_NATIVE_LIGHT_FORMS",
     "XIAOHU_NATIVE_WIDE_LOADS",
-    "XIAOHU_NATIVE_WIDE_PAIRS",
     "XIAOHU_NATIVE_PAIR_PACK",
-    "XIAOHU_NATIVE_MESH_TRIM",
     "XIAOHU_NATIVE_USUAL_LIST",
 ];
 
@@ -101,8 +99,8 @@ fn name(card: &str, folder: &Path) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Job {
     pub(super) program: PathBuf,
-    /// How many, in the words of the program that compiles (`super::threads`).
-    pub(super) threads: String,
+    /// 1: all of the processor's threads but two.
+    pub(super) threads: usize,
     pub(super) log: Option<PathBuf>,
     /// The card and its driver ([`super::card`]).
     pub(super) card: String,
@@ -117,7 +115,7 @@ impl Job {
     /// `xiaohu-native <what>` with this job. The other half is [`Self::read`].
     pub(super) fn command(&self, what: &str) -> Result<Command> {
         let mut other = Command::new(std::env::current_exe()?);
-        other.arg(what).arg(&self.program).arg(&self.threads).arg(self.log.as_deref().unwrap_or(Path::new("-"))).arg(&self.card).arg(&self.cache);
+        other.arg(what).arg(&self.program).arg(self.threads.to_string()).arg(self.log.as_deref().unwrap_or(Path::new("-"))).arg(&self.card).arg(&self.cache);
         Ok(other)
     }
 
@@ -125,7 +123,7 @@ impl Job {
         let [program, threads, log, card, cache] = given else { bail!("not such a job: {given:?}") };
         Ok(Job {
             program: program.clone(),
-            threads: threads.to_str().filter(|n| *n == "one" || n.parse::<usize>().is_ok()).context("the number of threads")?.to_owned(),
+            threads: threads.to_string_lossy().parse().context("the number of threads")?,
             log: (log != Path::new("-")).then(|| log.clone()),
             card: card.to_string_lossy().into_owned(),
             cache: cache.clone(),
@@ -147,7 +145,7 @@ impl Job {
         let note = std::fs::read_to_string(self.folder().join(DONE)).unwrap_or_default();
         let said: Vec<&str> = note.split_whitespace().collect();
         let [of, lists, then @ ..] = &said[..] else { return false };
-        let tries = std::fs::read_to_string(self.cache.join(BROKEN)).is_ok_and(|list| list.lines().skip(1).any(|line| !line.contains(FOR_GOOD)));
+        let tries = std::fs::read_to_string(self.cache.join(BROKEN)).is_ok_and(|list| list.lines().skip(1).any(|line| line.contains(FOR_NOW)));
         // (They only grow. Shorter ones, or none: a scanner took one, or the PC went off before all was on the disk. Notes from before do not say how long
         // they were.)
         let (now, then) = (self.kept(), then.iter().map(|bytes| bytes.parse::<u64>().unwrap_or(u64::MAX)).chain([0; KEPT.len()]));
@@ -160,6 +158,11 @@ impl Job {
     /// How long what is kept of the pipelines and its list are.
     fn kept(&self) -> [u64; KEPT.len()] {
         KEPT.map(|file| std::fs::metadata(self.cache.join(file)).map_or(0, |file| file.len()))
+    }
+
+    /// Whether anything compiled is kept on disk: both files hold more than their header.
+    pub(super) fn has_compiled(&self) -> bool {
+        self.kept().into_iter().all(|bytes| bytes > HEAD)
     }
 
     /// Writes down that everything is made. `of`: what it is made for; `lists`: how long the lists were that say what there is.
@@ -241,7 +244,7 @@ impl Job {
     /// Has everything compiled that is missing; whether nothing is, afterwards, which is written down then.
     fn compile(&self, priority: u32, look: &dyn Fn(Far) -> bool) -> Result<bool> {
         let mut other = Command::new(&self.program);
-        other.current_dir(self.folder()).env("XIAOHU_NATIVE_PC_RENDER_COMPILE", &self.threads);
+        other.current_dir(self.folder()).env("XIAOHU_NATIVE_PC_RENDER_COMPILE", self.threads.to_string());
         if let Some(log) = &self.log {
             other.env("XIAOHU_NATIVE_LOG_FILE", log);
         }
@@ -249,7 +252,7 @@ impl Job {
         let (of, lists) = (name(&self.card, self.folder()), self.lists().sum::<u64>());
         // (What an earlier one left there is not this one's.)
         let _ = std::fs::remove_file(self.folder().join(super::LOG_BESIDE));
-        let (crashes, came) = with_sheet(other, look);
+        let (crashes, came) = with_sheet(other, super::card::kind(&self.card).starts_with("amd-"), look);
         if crashes > 0 {
             for line in broken(&std::fs::read_to_string(self.cache.join(BROKEN)).unwrap_or_default()) {
                 println!("{line}");
@@ -260,7 +263,12 @@ impl Job {
             Some((_, text)) => super::cannot(&text),
             None => super::label::says(&self.program),
         };
-        let whole = came.map_err(|e| why().map_or(e, |why| anyhow::anyhow!("the program that makes the pipelines cannot start: {why}")))?;
+        let whole = came.map_err(|e| {
+            if e.to_string() == TOO_LONG {
+                return e;
+            }
+            why().map_or(e, |why| anyhow::anyhow!("the program that makes the pipelines cannot start: {why}"))
+        })?;
         if whole {
             self.is_all_made(&of, lists)?;
         }
@@ -437,9 +445,16 @@ fn forget(local: &Path, names: &[String]) {
 #[derive(Default)]
 struct Runs {
     crashes: u32,
+    /// Crashes and ends over a pipeline the driver does not come back from.
+    restarts: u32,
+    /// Of those, the ends where nothing was wrong ([`ONCE_MORE`]).
+    through: u32,
     /// So many of them one after another that made nothing and found nothing out.
     idle: u32,
     listed: u32,
+    /// So many of them one after another ended over a pipeline the driver does not come back from, and none was found out; and the time all such took.
+    endless: u32,
+    waited: Duration,
     /// What those that crashed had made, and the same by what it costs.
     made: u32,
     done: u32,
@@ -447,45 +462,87 @@ struct Runs {
 }
 
 impl Runs {
-    /// With more crashes than this it is the driver or the PC, and not some pipelines. (`native/` has the same number.)
-    const MOST: u32 = 45;
+    /// With more crashes than this it is the driver or the PC, and not some pipelines.
+    const MOST: u32 = 30;
     const IDLE: u32 = 3;
+    /// Each of these took minutes. After so many that found nothing out, or so much time for all, the game begins, and the next start goes on: what was found
+    /// stays on the list. (One such pipeline takes two of them: among others, and alone. Then it is found, and the next has its own two.)
+    const MOST_ENDLESS: u32 = 4;
+    const PATIENCE: Duration = Duration::from_secs(40 * 60);
+    /// No more than this counts of one that found nothing out: before that, and on the other threads, it did its work.
+    const AMONG: Duration = Duration::from_secs(5 * 60);
 
     /// How far all of them are, when this one is so far. `over`: it has ended, and not because somebody wanted that.
     fn far(&mut self, now: Far, over: bool) -> Far {
         let Far { looked, missing, made, work, done } = now;
         // (While another one looks for what is missing, it stays as it was.)
-        if self.crashes == 0 || missing > 0 || over && looked > 0 {
+        if self.restarts == 0 || missing > 0 || over && looked > 0 {
             self.shown = Far { looked, missing: self.made + missing, made: self.made + made, work: self.done + work, done: self.done + done };
         }
         self.shown
     }
 
-    /// One crashed that was so far; `listed` pipelines were found to be the cause by now. Whether to start another.
-    fn again(&mut self, now: Far, listed: u32) -> bool {
-        self.crashes += 1;
-        self.idle = if now.made > 0 || listed > self.listed { 0 } else { self.idle + 1 };
+    /// One ended that was so far; `listed` pipelines were found to be the cause by now; `endless`: it ended over a pipeline the driver does not come back
+    /// from (which has its own limit, [`Self::waited_enough`]). Whether to start another.
+    fn again(&mut self, now: Far, listed: u32, endless: bool) -> bool {
+        self.restarts += 1;
+        let moved = now.made > 0 || listed > self.listed;
+        if !endless {
+            self.crashes += 1;
+            self.idle = if moved { 0 } else { self.idle + 1 };
+        } else if moved {
+            self.idle = 0;
+        }
         (self.listed, self.made, self.done) = (listed, self.made + now.made, self.done + now.done);
         self.crashes < Self::MOST && self.idle < Self::IDLE
+    }
+
+    /// One ended with this code after so long, having made `made` pipelines and found `listed` by now. Whether that is enough of waiting for a driver that
+    /// does not come back. (Asked before [`Self::again`], and only AMD's compiler ends one so.)
+    fn waited_enough(&mut self, code: Option<i32>, listed: u32, made: u32, took: Duration) -> bool {
+        if code != Some(NO_END as i32) {
+            return false;
+        }
+        let found = listed > self.listed;
+        self.endless = if found { 0 } else { self.endless + 1 };
+        // (When nothing was made, all of `took` went to waiting, also when tight memory doubled the limit.)
+        self.waited += if found || made == 0 { took } else { took.min(Self::AMONG) };
+        self.endless >= Self::MOST_ENDLESS || self.waited >= Self::PATIENCE
     }
 }
 
 /// Whether a process that ended so crashed: Windows ended it for an error (0xc...). One that was ended from outside, or ended itself, has another code;
-/// a console that was closed and a session that ends have these three.
-fn crashed(ended: ExitStatus) -> bool {
+/// a console that was closed and a session that ends have these three. (`amds`: with AMD's compiler what Windows calls a warning, 0x8..., counts too, and
+/// the 3 a library ends the process with that gives up. As `native/`'s `render/prepare.rs` has it.)
+fn crashed(ended: ExitStatus, amds: bool) -> bool {
     const FROM_OUTSIDE: [u32; 3] = [0xc000_013a, 0xc000_0142, 0xc000_026b];
-    ended.code().is_some_and(|code| code as u32 >> 30 == 3 && !FROM_OUTSIDE.contains(&(code as u32)))
+    let is = |code: u32| code >> 30 == 3 || amds && (code >> 30 == 2 || code == 3);
+    ended.code().is_some_and(|code| is(code as u32) && !FROM_OUTSIDE.contains(&(code as u32)))
 }
+
+/// How the program ends that finds the driver does not come back from a pipeline, and so long nothing at all may come of it with AMD's compiler (`native/`'s
+/// `render/prepare.rs` has both).
+const NO_END: u32 = 0xc000_0194;
+/// How it ends when nothing is wrong and another one is to go on behind it, with AMD's compiler alone (there too: `Proof`).
+const ONCE_MORE: u32 = 0x8000_0b5e;
+const NOTHING_CAME: Duration = Duration::from_secs(15 * 60);
+
+/// Why the game begins though that is not over. (Nothing is wrong with the game or the PC: no word of a crash.)
+const TOO_LONG: &str = "some pipelines take this driver too long. They are left out for now, the game begins, and the next start goes on there";
+
+/// What the next process is told of how the one before it died, for its record (`native/`'s `render/record.rs`): the code, and how many were made, of how
+/// many.
+const BEFORE: &str = "XIAOHU_NATIVE_RECORD_BEFORE";
 
 /// Runs the process that compiles to its end, and another one when it crashes ([`Runs`]). `look` hears what is new and says whether to go on (it is asked
 /// again and again). How often it crashed, and whether nothing is missing then.
-fn with_sheet(other: Command, look: &dyn Fn(Far) -> bool) -> (u32, Result<bool>) {
+fn with_sheet(other: Command, amds: bool, look: &dyn Fn(Far) -> bool) -> (u32, Result<bool>) {
     let mut runs = Runs::default();
-    let came = run(other, look, &mut runs);
-    (runs.crashes, came)
+    let came = run(other, amds, look, &mut runs);
+    (runs.restarts - runs.through, came)
 }
 
-fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Result<bool> {
+fn run(mut other: Command, amds: bool, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Result<bool> {
     let shared = Shared::new()?;
     // SAFETY: a handle of this process that says no more than whether it still runs; one started from here on can have it.
     let own = Handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 1, std::process::id()) });
@@ -493,10 +550,17 @@ fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Resul
         return Err(std::io::Error::last_os_error()).context("a handle of this process");
     }
     other.env(SHARED, format!("{},{}", shared.memory.0 as usize, own.0 as usize));
-    let mut start = move || other.spawn().with_context(|| format!("starting {}, which makes the pipelines", super::PROGRAM));
-    let mut other = start()?;
+    let mut start = move |before: Option<String>| {
+        // (One behind a process that did not crash hears nothing of a crash before that.)
+        match before {
+            Some(how) => other.env(BEFORE, how),
+            None => other.env_remove(BEFORE),
+        };
+        other.spawn().context("starting the program that makes the pipelines")
+    };
+    let mut other = start(None)?;
     let (mut last, mut heard, mut stopped, mut hung) = (None, Instant::now(), None::<Instant>, false);
-    let mut looked = Instant::now();
+    let (mut looked, mut began) = (Instant::now(), Awake::now());
     let ended = loop {
         // (The PC slept: the other process did, too.)
         if looked.elapsed() > Duration::from_secs(10) {
@@ -504,18 +568,35 @@ fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Resul
         }
         looked = Instant::now();
         if let Some(ended) = other.try_wait()? {
-            if stopped.is_some() || hung || !crashed(ended) {
+            if stopped.is_some() || hung || !crashed(ended, amds) {
                 break ended;
             }
             let far = shared.far();
-            if !runs.again(far, shared.sheet().listed.load(Ordering::Acquire)) {
+            let listed = shared.sheet().listed.load(Ordering::Acquire);
+            let endless = amds && ended.code() == Some(NO_END as i32);
+            let once_more = amds && ended.code() == Some(ONCE_MORE as i32);
+            let enough = endless && runs.waited_enough(ended.code(), listed, far.made, began.elapsed());
+            let goes_on = runs.again(far, listed, endless || once_more);
+            if enough {
+                look(runs.far(Far::default(), false));
+                bail!(TOO_LONG);
+            }
+            if !goes_on {
                 look(runs.far(far, false));
                 bail!("the program that makes the pipelines crashed {} times, now with {ended}; it is not started again. Update the graphics driver and try again, or play with Classic", runs.crashes);
             }
-            println!("native         the program that makes the pipelines crashed ({ended}) when it had made {} of {}; it goes on", far.made, far.missing);
+            if once_more {
+                runs.through += 1;
+                println!("native         {} pipelines are made; another process goes on, so that the driver keeps them", far.made);
+            } else if endless {
+                println!("native         a pipeline takes this driver too long ({} of {} are made): it is made alone or left out, and the others go on", far.made, far.missing);
+            } else {
+                println!("native         the program that makes the pipelines crashed ({ended}) when it had made {} of {}; it goes on", far.made, far.missing);
+            }
             shared.sheet().far.iter().for_each(|n| n.store(0, Ordering::Release));
-            (last, heard) = (None, Instant::now());
-            other = start()?;
+            (last, heard, began) = (None, Instant::now(), Awake::now());
+            let how = format!("{:x} {} {}", ended.code().unwrap_or(0), far.made, far.missing);
+            other = start(Some(how).filter(|_| !once_more))?;
         }
         let far = shared.far();
         if last != Some(far) {
@@ -526,6 +607,11 @@ fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Resul
             stopped = Some(Instant::now());
         }
         hung |= far.missing == 0 && heard.elapsed() > SILENT;
+        // (One that hangs inside the driver may not even end when it is ended: nobody waits for that.)
+        if amds && heard.elapsed() > NOTHING_CAME {
+            let _ = other.kill();
+            bail!("nothing came of the program that makes the pipelines for {} minutes; the next start goes on there", NOTHING_CAME.as_secs() / 60);
+        }
         if hung || stopped.is_some_and(|since| since.elapsed() > PATIENCE) {
             let _ = other.kill();
         }
@@ -551,7 +637,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn job(at: &Path) -> Job {
-        Job { program: at.join("native").join(super::super::PROGRAM), threads: "9".into(), log: None, card: "card one".into(), cache: at.join("cache") }
+        Job { program: at.join("native").join(super::super::PROGRAM), threads: 9, log: None, card: "card one".into(), cache: at.join("cache") }
     }
 
     #[test]
@@ -604,11 +690,8 @@ mod tests {
         assert!(!job.is_done());
         job.is_all_made(&name("card one", &folder), 17).unwrap();
         // One the PC's memory ran out over in play is tried again before the next.
-        std::fs::write(at.0.join("cache").join(BROKEN), "for a card\n05 for good: compute 5\n").unwrap();
+        std::fs::write(at.0.join("cache").join(BROKEN), "for a card\n05 compute 5\n").unwrap();
         assert!(job.is_done());
-        // So is one that 4.0.0 left out for good.
-        std::fs::write(at.0.join("cache").join(BROKEN), "for a card\n05 for good: compute 5\n06 compute 6\n").unwrap();
-        assert!(!job.is_done());
         std::fs::write(at.0.join("cache").join(BROKEN), "for a card\n05 for now: compute 5\n").unwrap();
         assert!(!job.is_done());
         std::fs::remove_file(at.0.join("cache").join(BROKEN)).unwrap();
@@ -717,18 +800,18 @@ mod tests {
             other
         };
         let heard = RefCell::new(Vec::new());
-        assert!(with_sheet(other("all"), &|far| (heard.borrow_mut().push(far), true).1).1.unwrap());
+        assert!(with_sheet(other("all"), false, &|far| (heard.borrow_mut().push(far), true).1).1.unwrap());
         assert_eq!(heard.borrow().last(), Some(&Far { looked: 100, missing: 4, made: 4, work: 40, done: 40 }));
         assert!(heard.borrow().iter().any(|far| far.made == 2));
-        assert!(!with_sheet(other("all"), &|far| far.made < 1).1.unwrap());
-        let (crashes, came) = with_sheet(other("fails"), &|_| true);
+        assert!(!with_sheet(other("all"), false, &|far| far.made < 1).1.unwrap());
+        let (crashes, came) = with_sheet(other("fails"), false, &|_| true);
         assert!(crashes == 0 && came.is_err());
         // One that crashes is started again, and all of them count together; not when it was to stop.
         let at = Scratch::new("crashes");
         std::fs::create_dir_all(&at.0).unwrap();
         let how = format!("crashes 2 {}", at.0.display());
         heard.borrow_mut().clear();
-        let (crashes, came) = with_sheet(other(&how), &|far| (heard.borrow_mut().push(far), true).1);
+        let (crashes, came) = with_sheet(other(&how), false, &|far| (heard.borrow_mut().push(far), true).1);
         assert_eq!((crashes, came.unwrap()), (2, true));
         assert_eq!(heard.borrow().last(), Some(&Far { looked: 100, missing: 12, made: 12, work: 120, done: 120 }));
         assert!(heard.borrow().is_sorted_by_key(|far| far.done), "it never goes back");
@@ -737,19 +820,65 @@ mod tests {
     #[test]
     fn crashes_are_told_from_other_ends_and_have_a_limit() {
         use std::os::windows::process::ExitStatusExt;
-        let ended = |code: u32| crashed(ExitStatus::from_raw(code));
+        let ended = |code: u32| crashed(ExitStatus::from_raw(code), false);
         assert!([0xc000_0005, 0xc000_0409, 0xc000_00fd].into_iter().all(ended));
         // By us or the player, a console that was closed, the end of the session, an error of its own.
         assert!(![0, 1, 101, 0x4001_0004, 0xc000_013a, 0xc000_026b].into_iter().any(ended));
+        // With AMD's compiler a process that ends for a warning, or gives up, crashed too.
+        let of_amds = |code: u32| crashed(ExitStatus::from_raw(code), true);
+        assert!([3, 0x8000_0003, 0x887a_0005, 0xc000_0005].into_iter().all(of_amds) && ![3, 0x8000_0003].into_iter().any(ended));
+        assert!(![0, 1, 101, 0x4001_0004, 0xc000_013a, 0xc000_026b].into_iter().any(of_amds));
+        // A driver that does not come back (as in `native/`'s `render/prepare_tests.rs`): what is found out does not use up the patience, and the time does.
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let ends = |runs: &mut Runs, listed: u32, took: Duration| {
+            let enough = runs.waited_enough(Some(NO_END as i32), listed, 1, took);
+            assert!(runs.again(Far { looked: 9, missing: 9, made: 1, ..Far::default() }, listed, true));
+            enough
+        };
+        let mut runs = Runs::default();
+        assert_eq!([(0, 9), (1, 2), (1, 5), (2, 2)].map(|(listed, took)| ends(&mut runs, listed, minutes(took))), [false; 4], "two that hang are found, and it goes on");
+        assert_eq!([2; 4].map(|listed| ends(&mut runs, listed, minutes(5))), [false, false, false, true], "nothing is found any more");
+        let mut runs = Runs::default();
+        assert_eq!((0..100u32).take_while(|n| !ends(&mut runs, n.div_ceil(2), minutes(if n % 2 == 0 { 5 } else { 2 }))).count(), 10, "one after another, for forty minutes");
+        assert!([Some(1), None, Some(0xc000_0005_u32 as i32)].into_iter().all(|code| !runs.waited_enough(code, 0, 0, minutes(60))));
+        // Three hangs without a find or progress must not trip the limit of three crashes before the fourth hang does; progress stays put while scanning.
+        let mut runs = Runs::default();
+        let seen = runs.far(Far { looked: 9, missing: 9, made: 4, work: 90, done: 40 }, false);
+        let mut outcomes = Vec::new();
+        for _ in 0..4 {
+            let enough = runs.waited_enough(Some(NO_END as i32), 0, 0, minutes(5));
+            let goes_on = runs.again(Far { looked: 9, missing: 9, made: 0, ..Far::default() }, 0, true);
+            outcomes.push((enough, goes_on));
+            assert_eq!(runs.far(Far { looked: 2, missing: 0, made: 0, work: 0, done: 0 }, false), seen);
+        }
+        assert_eq!(outcomes, [(false, true), (false, true), (false, true), (true, true)]);
+        assert_eq!(runs.crashes, 0);
+        // On tight memory a fruitless hang takes 10 minutes and counts in full toward the 40-minute cap.
+        let mut runs = Runs::default();
+        assert_eq!([minutes(10); 4].map(|took| runs.waited_enough(Some(NO_END as i32), 0, 0, took)), [false, false, false, true]);
         let made = |made| Far { looked: 9, missing: 9, made, ..Far::default() };
         // Nothing comes of it: a few times.
         let mut runs = Runs::default();
-        assert_eq!([made(5), made(0), made(0), made(0)].map(|far| runs.again(far, 0)), [true, true, true, false]);
+        assert_eq!([made(5), made(0), made(0), made(0)].map(|far| runs.again(far, 0, false)), [true, true, true, false]);
         // One pipeline after another is found, or something is made each time: longer, but not for ever.
         let mut runs = Runs::default();
-        assert_eq!((1..100).take_while(|n| runs.again(made(0), n / 2)).count(), Runs::MOST as usize - 1);
+        assert_eq!((1..100).take_while(|n| runs.again(made(0), n / 2, false)).count(), 29);
         let mut runs = Runs::default();
-        assert_eq!((1..100).take_while(|_| runs.again(made(1), 0)).count(), Runs::MOST as usize - 1);
+        assert_eq!((1..100).take_while(|_| runs.again(made(1), 0, false)).count(), 29);
+    }
+
+    #[test]
+    fn compiled_pipelines_count_only_beyond_their_header() {
+        let at = Scratch::new("compiled");
+        let job = job(&at.0);
+        std::fs::create_dir_all(at.0.join("cache/pipelines/pc")).unwrap();
+        let [code, list] = KEPT.map(|file| at.0.join("cache").join(file));
+        assert!(!job.has_compiled());
+        std::fs::write(&code, [1; 64]).unwrap();
+        std::fs::write(&list, [1; 65]).unwrap();
+        assert!(!job.has_compiled());
+        std::fs::write(&code, [1; 65]).unwrap();
+        assert!(job.has_compiled());
     }
 
     #[test]

@@ -919,14 +919,7 @@ fn own_sizes_at(packed: u64, width: i32, height: i32) -> Option<((i32, i32), (i3
     }
     let (n, d) = (i64::from((packed >> 32) as u32), i64::from(packed as u32));
     let side = |output: i32| ((n * i64::from(output)) / d).clamp(1, i64::from(output)) as i32;
-    let max_lit = i64::from(xiaohu_core::upscale::MAX_TILES * xiaohu_core::upscale::GRID);
-    let (mut rw, mut rh) = (side(width), side(height));
-    let longest = i64::from(rw.max(rh));
-    if longest > max_lit {
-        rw = ((i64::from(rw) * max_lit) / longest).clamp(1, max_lit) as i32;
-        rh = ((i64::from(rh) * max_lit) / longest).clamp(1, max_lit) as i32;
-    }
-    Some(((rw, rh), (width, height)))
+    Some(((side(width), side(height)), (width, height)))
 }
 
 #[cfg(test)]
@@ -974,15 +967,6 @@ mod own_scale_tests {
     #[test]
     fn no_output_size_is_left_to_the_title() {
         assert_eq!(own_sizes_at(packed(1, 1), 0, 1440), None);
-    }
-
-    #[test]
-    fn own_sizes_stay_within_the_4096_pixel_lighting_grid() {
-        assert_eq!(own_sizes_at(packed(1, 1), 5120, 1440), Some(((4096, 1152), (5120, 1440))));
-        assert_eq!(own_sizes_at(packed(9, 10), 5120, 1440), Some(((4096, 1152), (5120, 1440))));
-        assert_eq!(own_sizes_at(packed(3, 4), 5120, 1440), Some(((3840, 1080), (5120, 1440))));
-        assert_eq!(own_sizes_at(packed(1, 1), 3840, 2160), Some(((3840, 2160), (3840, 2160))));
-        assert_eq!(own_sizes_at(packed(1, 1), 2560, 1440), Some(((2560, 1440), (2560, 1440))));
     }
 }
 

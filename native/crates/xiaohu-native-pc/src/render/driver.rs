@@ -14,7 +14,6 @@ use std::ffi::c_void;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
@@ -164,6 +163,64 @@ pub(super) fn files() -> Vec<String> {
     all.into_iter().collect()
 }
 
+/// AMD's driver under Windows gives Windows next to nothing (45 KB for all of the game's pipelines, measured on an RX 7900 XT). The finished code is in files of
+/// its own, `<the program's name, the card, the driver>.<number>.parc`: each process writes one, and reads all there are when it first has to do with the compiler.
+const OF_AMDS: &str = r"AMD\DxcCache\";
+/// Less than this in them is as good as nothing. (A few hundred pipelines are 16 MiB.)
+const NEW: u64 = 1 << 20;
+
+fn is_amds(name: &str) -> bool {
+    name.strip_prefix(OF_AMDS).is_some_and(|file| file.ends_with(".parc") && !file.contains(['\\', '/']))
+}
+
+/// [`files`], when AMD's driver has opened its own. It does that some time after it was woken; more than three seconds nobody waits for it.
+pub(super) fn files_of_amds() -> Vec<String> {
+    let began = Instant::now();
+    loop {
+        let names = files();
+        if names.iter().any(|name| is_amds(name)) || began.elapsed() >= Duration::from_secs(3) {
+            return names;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether there are files of AMD's driver among these, and nothing is in them yet.
+pub(super) fn are_new(names: &[String]) -> bool {
+    locals().iter().any(|local| are_new_in(local, names))
+}
+
+fn are_new_in(local: &Path, names: &[String]) -> bool {
+    let bytes: Vec<u64> = names.iter().filter(|name| is_amds(name)).filter_map(|name| Some(std::fs::metadata(local.join(name)).ok()?.len())).collect();
+    !bytes.is_empty() && bytes.iter().sum::<u64>() < NEW
+}
+
+/// Waits until AMD's driver has written what it has into those of its files that are among `names`: they stay as they are for [`STILL`]. No longer than
+/// [`MOST`]: whoever started this process does not wait for ever either. (It writes on threads of its own, and says nowhere when it is through.)
+pub(super) fn amds_are_written(names: &[String]) {
+    const STILL: Duration = Duration::from_secs(3);
+    const MOST: Duration = Duration::from_secs(8);
+    let locals = locals();
+    let look = || -> Vec<(u64, u64)> {
+        let mut all = Vec::new();
+        for local in &locals {
+            for name in names.iter().filter(|name| is_amds(name)) {
+                all.extend(std::fs::metadata(local.join(name)).ok().map(|file| (file.len(), file.last_write_time())));
+            }
+        }
+        all
+    };
+    let began = Instant::now();
+    let (mut last, mut since) = (look(), Instant::now());
+    while since.elapsed() < STILL && began.elapsed() < MOST {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = look();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+}
+
 const WINDOWS: &str = r"D3DSCache\";
 
 fn number(n: &str) -> bool {
@@ -245,41 +302,6 @@ pub(super) fn look(last: &mut Option<(Instant, Duration)>) {
         // (One of them may have ended, and its time with it.)
         LATELY.store((now.1.saturating_sub(was).as_secs_f64() / (now.0 - when).as_secs_f64().max(0.001) * 1e6) as u64, Relaxed);
     }
-    aside();
-}
-
-/// What `XIAOHU_NATIVE_DRIVER_THREADS` says: nothing (Windows chooses), or the processors of [`crate::system::cores::aside`], perhaps with their number.
-fn places(said: Option<&str>) -> Option<Option<usize>> {
-    match said.unwrap_or_default().trim() {
-        "1" | "on" => Some(None),
-        n => n.parse().ok().filter(|&n| n > 1).map(Some),
-    }
-}
-
-/// Keeps those threads where they are in few others' way, if it is asked for.
-///
-/// They work for minutes, on up to a third of a player's processors, and Windows puts them on the other half of the very cores the engine records on. It is
-/// a wish, and for several processors: held hard to two of them, one that has a lock of the driver's could keep a frame waiting.
-fn aside() {
-    static THERE: OnceLock<Vec<u32>> = OnceLock::new();
-    static KNOWN: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
-    let there = THERE.get_or_init(|| match places(std::env::var("XIAOHU_NATIVE_DRIVER_THREADS").ok().as_deref()) {
-        Some(last) => crate::system::cores::aside(last),
-        None => Vec::new(),
-    });
-    if there.is_empty() {
-        return;
-    }
-    let all = xiaohu_native_loader::Thread::others();
-    let now: BTreeSet<u32> = all.iter().filter(|t| t.name().starts_with("D3D Background")).map(|t| t.id()).collect();
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let new = now.iter().filter(|id| !known.contains(*id)).filter(|id| crate::system::cores::puts_aside(**id, there)).count();
-    if new > 0 {
-        let on = there.len();
-        tracing::info!("PC renderer: {new} threads the driver compiles with beside the game keep to {on} processors (XIAOHU_NATIVE_DRIVER_THREADS=0: to none)");
-    }
-    // (Not more than there are now: Windows gives a number again to another thread.)
-    *known = now;
 }
 
 /// How many milliseconds they worked in a second.
@@ -367,6 +389,21 @@ mod tests {
     }
 
     #[test]
+    fn files_of_amds_with_nothing_in_them_are_new() {
+        let local = crate::render::compiled::tests::folder("new-files");
+        let names = [r"AMD\DxcCache\e9bc.ebc6.71ef.14e5.0.parc", r"AMD\DxcCache\e9bc.ebc6.71ef.14e5.1.parc", r"D3DSCache\5b2c\6F75.dxcache-shm"].map(str::to_owned);
+        std::fs::create_dir_all(local.join(OF_AMDS)).unwrap();
+        let file = |name: &str, bytes: u64| std::fs::write(local.join(name), vec![1; bytes as usize]).unwrap();
+        assert!(!are_new_in(&local, &names), "there are none");
+        file(&names[0], 100);
+        assert!(are_new_in(&local, &names) && !are_new_in(&local, &names[2..]));
+        file(&names[1], NEW);
+        assert!(!are_new_in(&local, &names));
+        assert!(!is_amds(r"AMD\DxcCache\..\a.parc") && !is_amds(r"AMD\DxcCache\a.txt") && !is_amds(r"Else\a.parc"));
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
     fn what_the_driver_learnt_may_be_thrown_away() {
         let Some(gpu) = Gpu::get() else { return };
         // (Without Windows' developer mode. To keep it from learning at all would take that.)
@@ -444,12 +481,5 @@ mod tests {
         println!("its own threads took {:?} until now; {looks} looks", behind());
         assert!(looks > 5);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn its_threads_are_left_alone_unless_somebody_says_where() {
-        assert!([None, Some(""), Some(" 0 "), Some("off"), Some("-3"), Some("x")].map(places).iter().all(Option::is_none));
-        assert_eq!([Some("1"), Some(" on ")].map(places), [Some(None); 2]);
-        assert_eq!(places(Some("4")), Some(Some(4)));
     }
 }

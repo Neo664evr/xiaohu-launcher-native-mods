@@ -47,7 +47,7 @@ pub(super) fn able(can: Map) -> Result<u32, String> {
 /// and a player with a whole one looked for what was broken.)
 fn none(without: bool, why: Option<u32>) -> String {
     if without {
-        return "it needs an RTX 40 or 50, and nothing is missing here".into();
+        return "it needs an RTX 40 or 50, and nothing is missing here. FSR's frame generation runs on this card".into();
     }
     format!(
         "this card, driver or Windows has none ({why:x?}). It needs an RTX 40 or 50, NVIDIA's nvngx_dlssg.dll (`Get-NVIDIA-DLSS.cmd` fetches it) and, in Windows' \
@@ -142,7 +142,7 @@ pub(super) struct Feature {
 
 impl Drop for Feature {
     fn drop(&mut self) {
-        let Some(ngx) = NGX.get() else { return };
+        let Some(ngx) = NGX.get().filter(|_| !super::crash::is_gone()) else { return };
         let _one = held(&ONE);
         // SAFETY: made by the library for us; no list uses it any more.
         unsafe {
@@ -155,6 +155,7 @@ impl Drop for Feature {
 impl Feature {
     /// `list` is open.
     pub(super) fn new(list: &ID3D12GraphicsCommandList7, of: For) -> Result<Feature, String> {
+        super::crash::here()?;
         let ngx = NGX.get().ok_or("the driver's part is not there")?;
         let _one = held(&ONE);
         let mut params = std::ptr::null_mut();
@@ -219,7 +220,7 @@ fn only_a_want_of_it_on_the_card_holds_for_every_picture() {
 #[test]
 fn a_card_without_it_is_told_so_and_not_of_a_missing_file() {
     let older = none(true, Some(0xbad0_0001));
-    assert!(older.contains("RTX 40") && !older.contains("dll"), "{older}");
+    assert!(older.contains("RTX 40") && older.contains("FSR") && !older.contains("dll"), "{older}");
     let other = none(false, Some(0xbad0_0001));
     assert!(other.contains("nvngx_dlssg.dll") && other.contains("bad00001") && other.contains("GPU scheduling"), "{other}");
 }
@@ -386,6 +387,7 @@ impl Work<'_> {
     /// `list` is open; all textures lie for it as the library wants them (what it reads for shaders to read, what it writes for them to write), and
     /// live, as does the feature, until the list has run.
     pub(super) unsafe fn record(&self, list: &ID3D12GraphicsCommandList7) -> Result<(), String> {
+        super::crash::here()?;
         let ngx = NGX.get().ok_or("the driver's part is not there")?;
         let map = Map(self.feature.params as *mut Params);
         let (said, view) = (&self.inputs.said, self.view);

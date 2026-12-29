@@ -23,23 +23,15 @@ fn entry(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let (key, value) = t.split_once('=')?;
-    let end = comment(value).unwrap_or(value.len());
-    Some((key.trim(), value[..end].trim()))
-}
-
-/// Where the comment after a value begins. A `#` with a number right behind it, as the first of the value, is none: so a screen or a card is named (`#2`).
-fn comment(value: &str) -> Option<usize> {
-    let from = value.len() - value.trim_start().len();
-    let named = value[from..].strip_prefix('#').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-    let from = from + usize::from(named);
-    value[from..].find([';', '#']).map(|at| from + at)
+    let value = value.split([';', '#']).next().unwrap_or("");
+    Some((key.trim(), value.trim()))
 }
 
 /// A `key = value` line's inline comment, from its `;` or `#` on (what
 /// [`entry`] leaves out of the value), trailing spaces left out.
 fn inline_comment(line: &str) -> Option<&str> {
     let (_, value) = line.split_once('=')?;
-    let at = comment(value)?;
+    let at = value.find([';', '#'])?;
     Some(value[at..].trim_end())
 }
 

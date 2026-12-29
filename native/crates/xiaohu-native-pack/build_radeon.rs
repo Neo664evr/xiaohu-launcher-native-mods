@@ -48,6 +48,14 @@ fn branches(text: &str) -> String {
     text.lines().map(|l| if asks(l) { l.replacen("if (", "[branch] if (", 1) + "\n" } else { l.to_owned() + "\n" }).collect()
 }
 
+/// `text` with an end to each walk along a ray that the title lets go on for 4,294,967,295 hits: 65,536 of them, which no ray meets that is sound. What the
+/// title does at its own end it does there.
+fn ends(text: &str) -> String {
+    let ended = text.replace("_count == 4294967295u)", "_count >= 65536u)");
+    assert!(!ended.contains(".Proceed()") || !ended.contains("_count == 4294967295u"), "a walk along a ray without an end");
+    ended
+}
+
 /// `text` with `!any(isnan(origin)) && !any(isnan(direction))` as the test for a sound ray (`careful_rays.hlsli`), and in how many places.
 fn asks_for_more(text: &str) -> (String, usize) {
     const FIRST: &str = "!any(isnan(";
@@ -80,7 +88,7 @@ fn source(job: &Job) -> String {
             // (Where the program looks at each of its rays for a NaN itself, that place takes the whole test, and no ray is looked at twice.)
             let (asked, places) = asks_for_more(&kept);
             let (define, kept) = if places > 0 && places == kept.matches(".TraceRayInline(").count() { ("#define CAREFUL_ASKED_BEFORE\n", asked) } else { ("", kept) };
-            define.to_owned() + "#include \"careful_rays.hlsli\"\n" + &branches(&kept)
+            define.to_owned() + "#include \"careful_rays.hlsli\"\n" + &ends(&branches(&kept))
         }
         "held" => HOLDS.iter().fold(text, |text, (old, new)| {
             assert_eq!(text.matches(old).count(), 1, "{}: `{old}`", job.name);

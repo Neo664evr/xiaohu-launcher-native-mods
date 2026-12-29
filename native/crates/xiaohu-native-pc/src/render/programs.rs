@@ -3,10 +3,10 @@
 //! The engine draws with an object of its device's; what it described when it created the object was written down then
 //! ([`super::device::described`]). An object's address is used again when it is gone, so the description decides: another one at the same address
 //! is another pipeline.
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use super::ahead::{Drawn, Wanted};
@@ -14,37 +14,11 @@ use super::created;
 use super::desc::Pipeline;
 use super::fast::Map;
 use super::light;
-use super::pipelines::{Made, Pipelines};
-use super::relative::{self, StandsIn};
+use super::pipelines::{Made, Missing, Pipelines};
 use super::slow::{self, On};
 
 /// After so many turns what was drawn with in them is written down ([`Drawn::lately`]).
 const LATELY: u32 = 120;
-
-/// How many of the pipelines this PC drew with a start makes, where so many may stay ([`super::pipelines::kept_with`]): three quarters. The rest of the room
-/// is for what is new. `XIAOHU_NATIVE_PC_RENDER_START_MOST=1`: a PC with 32 GB or more leaves only a sixteenth, by another project's word: one that had drawn with 6,661 left 517 of them out, and in play each came from disk while a frame waited
-/// for it, up to 17 of them behind each other. One with less memory leaves a quarter: each takes 0.3 to 0.5 MB of it.
-/// `nearly_all`: it has that much, and [`nearly_all`].
-fn at_start(most: usize, nearly_all: bool) -> usize {
-    if !nearly_all { most * 3 / 4 } else { most * 15 / 16 }
-}
-
-/// Off by itself: what it costs at the start, and in memory, nobody has measured here.
-fn nearly_all() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| {
-        let on = xiaohu_native_core::switch::on("XIAOHU_NATIVE_PC_RENDER_START_MOST") && super::pipelines::much_memory();
-        if on {
-            tracing::info!("PC renderer: a start makes 15 of 16 of the pipelines that may stay (XIAOHU_NATIVE_PC_RENDER_START_MOST=1)");
-        }
-        on
-    });
-    *ON
-}
-
-/// Whether the engine draws mirrors with a program of this name.
-fn of_a_mirror(name: &str) -> bool {
-    name.contains("Mirror") || name.contains("MIRROR")
-}
 
 /// What the engine's object stands for.
 pub(crate) struct Program {
@@ -54,17 +28,12 @@ pub(crate) struct Program {
     /// As drawn as a rule, and the form that leaves out pixels of each four ([`super::engine::quad_pixels`]).
     whole: Arc<Made>,
     quad: OnceLock<Arc<Made>>,
-    /// The last turn in which a draw had the other form in the place of the usual one, and of the one that leaves pixels out ([`relative`]). 0: none did.
-    stood_in: [AtomicU32; 2],
     /// The raw form of a dispatch behind the reflections ([`super::rr::raw`]).
     raw: Option<Arc<Made>>,
     pub(crate) samples: u32,
     pub(crate) sample_mask: u32,
     /// Which of the passes a player can leave out it is of ([`light::part_of`]).
     light: u8,
-    /// What the engine calls it, and what it is for ([`super::purpose`]).
-    pub(super) title: &'static str,
-    pub(super) purpose: &'static str,
     /// What of ours follows it while rays find nothing.
     pub(crate) role: Option<super::recorder::estimate::Role>,
 }
@@ -89,10 +58,10 @@ pub(crate) struct Programs {
     wait: Duration,
     /// The list of what is drawn with, for the next start.
     drawn: Option<Drawn>,
-    /// Those a draw waited for, whose neighbours nobody has looked up yet ([`Self::work_beside`]).
-    lone: (Mutex<VecDeque<Wanted>>, Condvar),
     pub(crate) counts: Counts,
     failed: Mutex<Vec<String>>,
+    /// How often each compute program was passed over ([`Programs::passed_over`]).
+    over: Mutex<HashMap<u64, u64>>,
 }
 
 #[derive(Default)]
@@ -106,26 +75,14 @@ pub(crate) struct Counts {
     waited_us: AtomicU64,
     /// Draws and dispatches that found theirs not there and waited for it.
     waited: AtomicU64,
-    /// Made because a draw waited for one that earlier runs met beside them.
-    beside: AtomicU64,
     /// Threads whose draw waits now.
     standing: AtomicU64,
-    /// Draws that had the other form of their pipeline because their own was not there: things that fade, drawn whole, and those that look the same; and for
-    /// how many pipelines ([`relative`]).
-    drawn_whole: AtomicU64,
-    drawn_alike: AtomicU64,
-    relatives: AtomicU64,
 }
 
 impl Program {
     /// Its programs' hashes: compute, vertex, pixel.
     pub(super) fn hashes(&self) -> [Option<u64>; 3] {
         [self.of.compute, self.of.vertex, self.of.pixel]
-    }
-
-    /// Those that draw: vertex, mesh, pixel.
-    pub(super) fn drawing(&self) -> [Option<u64>; 3] {
-        [self.of.vertex, self.of.mesh, self.of.pixel]
     }
 
     pub(super) fn mesh(&self) -> Option<u64> {
@@ -145,7 +102,7 @@ impl Program {
 
 impl Programs {
     pub(crate) fn new(pipelines: Pipelines, describe: Describe, wait: Duration) -> Programs {
-        Programs { pipelines, has_raw: Box::new(|_| false), describe, by_object: RwLock::default(), wait, drawn: None, lone: Default::default(), counts: Counts::default(), failed: Mutex::default() }
+        Programs { pipelines, has_raw: Box::new(|_| false), describe, by_object: RwLock::default(), wait, drawn: None, counts: Counts::default(), failed: Mutex::default(), over: Mutex::default() }
     }
 
     /// With the raw forms of `pack`.
@@ -160,13 +117,13 @@ impl Programs {
 
     /// Makes what was drawn with in earlier runs, the first of `before` first, and leaves room for what is new. (Behind what a draw waits for.)
     pub(crate) fn ahead(&self, before: &[Wanted]) {
-        before.iter().take(at_start(self.pipelines.most(), nearly_all())).for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
+        before.iter().take(self.pipelines.most() * 3 / 4).for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
     }
 
     /// Makes what runs usually draw with ([`super::usual`]), as far as the room of [`Self::ahead`] goes, behind the `before` of this PC's own runs.
     /// How many that are, and how many of the list had none on disk or no room any more. `ram`: what the PC has.
     pub(crate) fn usual(&self, before: &[Wanted], ram: Option<crate::system::ram::Ram>) -> [usize; 3] {
-        let room = at_start(self.pipelines.most(), nearly_all()).saturating_sub(before.len()).min(super::usual::room(ram));
+        let room = (self.pipelines.most() * 3 / 4).saturating_sub(before.len()).min(super::usual::room(ram));
         let mut all = super::usual::wanted(before);
         let listed = all.len();
         // (One that is not on disk would be compiled beside the game. That is for the step before play.)
@@ -177,25 +134,15 @@ impl Programs {
         [all.len(), listed - there, there - all.len()]
     }
 
-    /// Makes what mirrors are drawn with, as far as it is kept on disk and there is room (`XIAOHU_NATIVE_PC_RENDER_MIRRORS_AHEAD=0`: not). How many that are.
-    ///
-    /// The first mirror of a run wants all of it at once, and one thread records it, one pipeline after the other: 168 of them were 953 ms of one frame, each
-    /// 6 to 29 ms from disk (29 Dec 2026). The list of [`super::usual`] has them far behind what every run draws with, where a start has no room any more. They
-    /// are known by the names of their programs, which are there once the engine has made its pipelines ([`super::purpose::met`]).
-    pub(crate) fn mirrors(&self, before: &[Wanted], ram: Option<crate::system::ram::Ram>) -> usize {
-        if !crate::system::ram::on("XIAOHU_NATIVE_PC_RENDER_MIRRORS_AHEAD") {
-            return 0;
-        }
-        let s = self.pipelines.stats();
-        let room = self.pipelines.most().saturating_sub(s.made.saturating_sub(s.gone) as usize).min(super::usual::room(ram));
-        let is_one = |of: &Pipeline| [of.compute, of.pixel, of.mesh, of.vertex].into_iter().any(|hash| of_a_mirror(super::purpose::title([hash])));
-        let all = before.iter().chain(super::usual::all()).filter(|(of, _)| is_one(of));
-        all.filter(|(of, quad)| self.pipelines.prepare_kept(of, *quad)).take(room).count()
-    }
-
     /// Has the driver compile what is in this PC's own list ([`super::met`]) and not kept yet: some pipelines more after each run. How many that were.
+    /// (AMD's compiler gets them from the threads for pipelines, when nothing else is to do: a crash of its there does not end the game, and here it would.)
     pub(crate) fn keep(&self, list: &Path) -> usize {
         let all = created::pipelines(list).unwrap_or_default();
+        if super::filling::amds_compiler() {
+            let new: Vec<_> = all.iter().filter(|of| matches!(self.pipelines.missing(of, false), Ok((Missing::Whole, _)))).collect();
+            new.iter().for_each(|of| drop(self.pipelines.prepare(of, false)));
+            return new.len();
+        }
         all.iter().filter(|of| self.pipelines.keep(of, false) == Ok(true)).count()
     }
 
@@ -236,9 +183,7 @@ impl Programs {
                 let (samples, sample_mask) = of.graphics.as_ref().map_or((1, 1), |g| (g.samples.Count.max(1), g.sample_mask));
                 self.counts.objects.fetch_add(1, Relaxed);
                 let light = light::part_of(&of);
-                let title = super::purpose::title([of.compute, of.pixel, of.mesh, of.vertex]);
-                let purpose = super::purpose::of_program(title);
-                Some(Arc::new(Program { light, title, purpose, role: super::recorder::estimate::role_of(&of), of, words: words.clone(), whole, quad: OnceLock::new(), stood_in: Default::default(), raw, samples, sample_mask }))
+                Some(Arc::new(Program { light, role: super::recorder::estimate::role_of(&of), of, words: words.clone(), whole, quad: OnceLock::new(), raw, samples, sample_mask }))
             }
             Err(why) => {
                 self.counts.unknown.fetch_add(1, Relaxed);
@@ -246,6 +191,7 @@ impl Programs {
                 None
             }
         };
+        program.iter().for_each(|p| super::record::uses(|| p.names()));
         self.by_object.write().unwrap_or_else(|e| e.into_inner()).insert(object, (words, program.clone()));
         program
     }
@@ -271,9 +217,7 @@ impl Programs {
             self.note(&p.of, true, &p.words);
             self.pipelines.get(&p.of, true)
         };
-        // (Where the driver did not take the form for this card, it is the usual one that was made instead.)
         let made = if quad { p.quad.get_or_init(with_mask) } else { &p.whole };
-        let made = made.instead().unwrap_or(made);
         if self.pipelines.want(made) {
             return Some(made);
         }
@@ -281,11 +225,6 @@ impl Programs {
             self.counts.without.fetch_add(1, Relaxed);
             self.say(why);
             return None;
-        }
-        if relative::on()
-            && let Some(other) = self.relative(p, quad)
-        {
-            return Some(other);
         }
         // (It may only have been asked for ahead of its time, or its state went because nobody wanted it for long: now it is wanted.)
         let _ = self.pipelines.get(&p.of, quad);
@@ -297,14 +236,10 @@ impl Programs {
         let began = Instant::now();
         self.counts.standing.fetch_add(1, Relaxed);
         self.counts.waited.fetch_add(u64::from(!self.wait.is_zero()), Relaxed);
-        self.wants_neighbours(&p.of, quad);
         let there = !self.wait.is_zero() && made.wait(self.wait).is_some();
         self.counts.standing.fetch_sub(1, Relaxed);
         self.counts.waited_us.fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         slow::spent(On::Programs, began.elapsed());
-        if let Some(usual) = made.instead().filter(|usual| !there && self.pipelines.want(usual)) {
-            return Some(usual);
-        }
         if !there {
             // (Whoever asks only once would else never hear why.)
             made.failed().inspect(|why| self.say(why));
@@ -313,68 +248,19 @@ impl Programs {
         there.then_some(made)
     }
 
-    /// The other form of a pipeline whose own is not there (`quad`: the one that leaves pixels out), if that is there and may draw in its place. (To be drawn with
-    /// the mask of all four pixels where there was none: that is what the recorder has then.) Its own is made meanwhile.
-    fn relative<'a>(&self, p: &'a Program, quad: bool) -> Option<&'a Arc<Made>> {
-        /// Of so many cases the log tells one by one.
-        const TOLD: u64 = 64;
-        let how = relative::of(&p.of, quad)?;
-        let other = if quad { &p.whole } else { p.quad.get()? };
-        let other = other.instead().unwrap_or(other);
-        if !self.pipelines.want(other) {
-            return None;
-        }
-        let now = self.pipelines.turn_now();
-        let last = p.stood_in[usize::from(quad)].swap(now, Relaxed);
-        if last == 0 || now.saturating_sub(last) > relative::APART {
-            // (Asked for once, not with each draw. While it is wanted like this its state does not go.)
-            let _ = self.pipelines.get(&p.of, quad);
-            self.wants_neighbours(&p.of, quad);
-            if self.counts.relatives.fetch_add(1, Relaxed) < TOLD {
-                let as_what = if how == StandsIn::Whole { "it should fade and is drawn whole" } else { "it looks the same" };
-                tracing::info!("PC renderer: {}: drawn with the other form until its own is there: {as_what}", p.names());
-            }
-        }
-        if how == StandsIn::Whole { &self.counts.drawn_whole } else { &self.counts.drawn_alike }.fetch_add(1, Relaxed);
-        Some(other)
-    }
-
-    /// Whether a draw that waits brings the pipelines beside its own ([`Drawn::knows_neighbours`]): then somebody is to be at [`Self::work_beside`].
-    pub(crate) fn brings_neighbours(&self) -> bool {
-        !self.wait.is_zero() && self.drawn.as_ref().is_some_and(Drawn::knows_neighbours)
-    }
-
-    /// A draw waits for a pipeline. Its thread only says so: to look 128 of them up takes longer than one from disk.
-    fn wants_neighbours(&self, of: &Pipeline, quad: bool) {
-        /// More than ever wait; what comes after that is only made when it is drawn with.
-        const MOST: usize = 64;
-        if self.brings_neighbours() {
-            let mut lone = self.lone.0.lock().unwrap_or_else(|e| e.into_inner());
-            if lone.len() < MOST {
-                lone.push_back((of.clone(), quad));
-                self.lone.1.notify_one();
-            }
-        }
-    }
-
-    /// Has those made that earlier runs met beside what draws wait for, until the process ends.
-    pub(crate) fn work_beside(&self) {
-        loop {
-            drop(self.lone.1.wait_while(self.lone.0.lock().unwrap_or_else(|e| e.into_inner()), |lone| lone.is_empty()));
-            self.bring_neighbours();
-        }
-    }
-
-    /// The same for those that wait now. Only of one that is kept on disk, and only what is kept there: whoever has no more than the one to compile gets the
-    /// processor for that.
-    pub(super) fn bring_neighbours(&self) {
-        let next = || self.lone.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-        while let Some((of, quad)) = next() {
-            let kept = self.pipelines.missing(&of, quad).is_ok_and(|(what, _)| what == super::pipelines::Missing::Nothing);
-            // (Not asked for the others otherwise: what is given out once is not given out again for a while.)
-            let Some(drawn) = self.drawn.as_ref().filter(|_| kept) else { continue };
-            let made = drawn.beside(&of, quad, self.pipelines.turn_now(), super::pipelines::STAYS).filter(|(of, quad)| self.pipelines.prepare_kept(of, *quad));
-            self.counts.beside.fetch_add(made.count() as u64, Relaxed);
+    /// A dispatch goes without its pipeline. What it should have written stays as it was, and a draw that takes its numbers from there takes old ones, or
+    /// some nobody wrote: so the log names the program and the frame, at the first time and whenever there were twice as many. (Not what the player
+    /// leaves out.)
+    pub(crate) fn passed_over(&self, p: &Program, frame: u64) {
+        let Some(hash) = p.of.compute.filter(|_| !light::left_out(p.light)) else { return };
+        let times = {
+            let mut over = self.over.lock().unwrap_or_else(|e| e.into_inner());
+            let times = over.entry(hash).or_default();
+            *times += 1;
+            *times
+        };
+        if times.is_power_of_two() {
+            tracing::warn!("PC renderer: compute pass cs={hash:016x} left out in frame {frame}, for want of its pipeline ({times} times so far)");
         }
     }
 
@@ -413,7 +299,7 @@ impl Programs {
             "pipelines: {} objects of the engine's ({} not understood), {} made in {:.0} ms of threads (longest {:.0} ms), {} of them from disk in {:.0} ms, {} gone again ({} \
              may stay), {} waiting, {} failed; \
              {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs; {} times a draw stood \
-             before one that was not there yet; {} asked for beside one a draw waited for",
+             before one that was not there yet",
             n(&c.objects),
             n(&c.unknown),
             s.made,
@@ -431,33 +317,7 @@ impl Programs {
             s.signatures,
             self.pipelines.kept(),
             self.drawn.as_ref().map_or(0, Drawn::len),
-            n(&c.waited),
-            n(&c.beside)
-        ) + &if relative::on() {
-            let [whole, alike, of] = [&c.drawn_whole, &c.drawn_alike, &c.relatives].map(n);
-            format!("; for {of} that were not there yet the other form drew: {whole} draws of what should fade, whole, and {alike} that look the same")
-        } else {
-            String::new()
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{at_start, of_a_mirror};
-    use crate::render::pipelines::kept_with;
-
-    #[test]
-    fn mirrors_are_known_by_name() {
-        assert!(["PS_MirrorReflectionDeferredTextured", "VS_MirrorReflectionPedTransformSkinD", "PS_MIRROR_PBR_MATERIAL_SKIN", "CS_ResolveToMirrorGBuffer"].iter().all(|n| of_a_mirror(n)));
-        assert!(!["", "PS_DeferredTextured", "CS_RaytracingResolve"].iter().any(|n| of_a_mirror(n)));
-    }
-
-    #[test]
-    fn a_start_makes_three_quarters_or_nearly_all() {
-        let of = |nearly_all| [32, 64].map(|gb: u64| at_start(kept_with(gb << 30, 0, None), nearly_all));
-        assert_eq!((of(true), of(false)), ([7_680, 15_360], [6_144, 12_288]));
-        // 16 GB, most of it free: as many stay, three quarters of them come at the start.
-        assert_eq!(at_start(kept_with(16 << 30, 12 << 30, Some(2048)), false), 6_144);
+            n(&c.waited)
+        )
     }
 }

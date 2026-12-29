@@ -46,7 +46,10 @@ use super::formats::{Formats, plain};
 use super::pack::{Code, Pack, Program};
 use super::plan::{Plan, Source};
 use super::slow::{self, On};
-use super::{joined, meshtrim, nvidia, rectangles, rootsig, sampler_places, values};
+use super::{joined, nvidia, rectangles, rootsig, sampler_places, values};
+
+#[path = "parked.rs"]
+mod parked;
 
 /// shaders/quad_mask.hlsl, as its header says how.
 pub const QUAD_MASK_SHADER: &[u8] = include_bytes!("../../shaders/quad_mask.dxil");
@@ -96,8 +99,6 @@ pub struct Made {
     state: AtomicPtr<State>,
     /// Why there is none and never will be.
     failed: OnceLock<String>,
-    /// See [`Self::instead`].
-    instead: OnceLock<Arc<Made>>,
     /// For [`Self::wait`]: whether there is the one or the other. Whoever takes the state away holds this meanwhile.
     done: Mutex<bool>,
     told: Condvar,
@@ -118,8 +119,6 @@ struct State {
     state: ID3D12PipelineState,
     used: OnceLock<()>,
     born: Instant,
-    /// Made ahead of time (no draw waited for it when it was compiled).
-    ahead: bool,
     /// How often lists had it set, while somebody wants to know ([`slow::begins`]).
     sets: AtomicU32,
 }
@@ -164,18 +163,10 @@ const LONG: Duration = Duration::from_millis(20);
 /// How many of those are told of.
 const TOLD: u64 = 64;
 
-/// How many states stay on a PC with so many bytes of memory, of which so many were free as the game started. What is there already nobody waits for: made during play one takes 2 ms, but now and then
+/// How many states stay on a PC with so many bytes of memory. What is there already nobody waits for: made during play one takes 2 ms, but now and then
 /// 90, when Windows is putting its file of them in order ([`super::finished`]).
-///
-/// (A PC with 16 GB, 12 of them free, at the same time into the game: 5,088 made and 19.3 s waited for them with [`KEPT`], 6,252 and 1.6 s with twice as
-/// many, of which the start makes three quarters. 361 long frames became 121. This program took about 2 GB more.)
-///
-/// `room`: the MiB NVIDIA's driver has for this program's programs, if it said so. With its usual 512 it has been seen to end games that have many; one run
-/// got through with 6,145. So there no more stay than on a PC with little memory, which is still what a long trip draws with.
-pub(crate) fn kept_with(memory: u64, free: u64, room: Option<u32>) -> usize {
+pub(crate) fn kept_with(memory: u64) -> usize {
     match memory >> 30 {
-        _ if room.is_some_and(|mib| mib < 1024) => KEPT,
-        14..20 if free >> 30 >= 10 => 2 * KEPT,
         0..20 => KEPT,
         20..44 => 2 * KEPT,
         _ => 4 * KEPT,
@@ -184,35 +175,10 @@ pub(crate) fn kept_with(memory: u64, free: u64, room: Option<u32>) -> usize {
 
 /// As many as stay on this one.
 pub(crate) fn kept_here() -> usize {
-    let nvidias = super::figures::card_ids().is_some_and(|(maker, ..)| maker == super::driver_profile::NVIDIA);
-    let room = crate::rows::shader_heap();
-    // (What Windows can still promise counts as well: a small page file makes less of what is free.)
-    // (An NVIDIA driver that did not say what it has: then a PC with 16 GB keeps as few as before, whatever is free.)
-    let counts = !nvidias || room.is_some();
-    crate::system::ram::now().map_or(KEPT, |ram| kept_with(ram.all, if counts { ram.free.min(ram.promise) } else { 0 }, room))
-}
-
-/// Whether it has 32 GB or more, and 10 of them free now. (One with 16 GB may keep as many as that, but has not the room to make nearly all of them at once.)
-pub(crate) fn much_memory() -> bool {
-    crate::system::ram::now().is_some_and(|ram| ram.all >> 30 >= 20 && ram.free.min(ram.promise) >> 30 >= 10)
+    kept_with(crate::system::ram::all())
 }
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
-
-/// So long one made on demand that no draw has wanted yet counts as new: it may have been made because a thing that is about to be drawn came.
-const FRESH: Duration = Duration::from_secs(60);
-
-/// Preloaded states (`ahead`) never count as new: they are ranked by their place in the preload list alone.
-fn is_fresh(ahead: bool, age: Duration) -> bool {
-    !ahead && age < FRESH
-}
-
-/// By what the states nobody wants go, the first first: when a draw last wanted it, whether it is new, and its place among all. Those no draw ever wanted go
-/// first, and of them the one made last: they were made ahead in the order in which this PC is likely to want them ([`super::ahead`]). New ones go behind
-/// the rest of those. (That the likeliest went first before is NOTICE#28's find.)
-fn goes((last, fresh, place): (u32, bool, usize)) -> (u32, bool, usize) {
-    if last == 0 { (0, fresh, usize::MAX - place) } else { (last, false, place) }
-}
 
 impl Made {
     /// The pipeline state, once it is made. It stays for [`STAYS`] turns after a draw wanted it ([`Pipelines::want`]).
@@ -271,11 +237,6 @@ impl Made {
         }
     }
 
-    /// What was made in its place, as the driver did not take it in the form for this card: draws go on with that, and with its plan.
-    pub(super) fn instead(&self) -> Option<&Arc<Made>> {
-        self.instead.get()
-    }
-
     /// Why there is no pipeline state and never will be.
     pub fn failed(&self) -> Option<&str> {
         self.failed.get().map(String::as_str)
@@ -289,12 +250,12 @@ impl Made {
     }
 
     /// For whoever began to make it.
-    fn finish(&self, result: Result<ID3D12PipelineState, String>, ahead: bool) {
+    fn finish(&self, result: Result<ID3D12PipelineState, String>) {
         let mut done = lock(&self.done);
         self.since.store(0, Ordering::Release);
         match result {
             Ok(state) => {
-                let state = State { state, used: OnceLock::new(), born: Instant::now(), ahead, sets: AtomicU32::new(0) };
+                let state = State { state, used: OnceLock::new(), born: Instant::now(), sets: AtomicU32::new(0) };
                 self.state.store(Box::into_raw(Box::new(state)), Ordering::SeqCst);
             }
             Err(why) => drop(self.failed.set(why)),
@@ -352,7 +313,7 @@ impl Made {
     /// A pipeline there will be no state of.
     fn refused(why: String, name: Name) -> Self {
         let made = Self::new(Arc::new(Plan { slot_entries: Vec::new(), slot_ranges: Vec::new(), system: None, heap_views: None, stages: Vec::new(), dwords: 0 }), None, Rectangles::No, None, name);
-        made.finish(Err(why), false);
+        made.finish(Err(why));
         made
     }
 
@@ -363,7 +324,6 @@ impl Made {
             rectangles,
             state: AtomicPtr::default(),
             failed: OnceLock::new(),
-            instead: OnceLock::new(),
             done: Mutex::new(false),
             told: Condvar::new(),
             asked: AtomicU8::new(NOT_ASKED),
@@ -469,7 +429,6 @@ impl Pipelines {
 
     /// The same, which keeps what the driver makes.
     pub(crate) fn with(device: &ID3D12Device, pack: Arc<Pack>, threads: usize, compiled: Option<Compiled>) -> Result<Self, String> {
-        nvidia::look_for(&pack);
         let shared = Arc::new(Shared {
             device: device.cast().map_err(|e| format!("a device without pipeline streams: {e}"))?,
             pack,
@@ -520,10 +479,12 @@ impl Pipelines {
         self
     }
 
-    /// For play: one the driver is never done with does not take all of the PC's memory ([`super::filling`]). `ends` ends the game; it hears whether
+    /// For play: one the driver is never done with does not take all of the PC's memory ([`super::filling`]), and one AMD's crashes on does not end the
+    /// game ([`parked`]). `ends` ends the game; it hears whether
     /// the next start will leave that one out. Behind [`Self::without`].
     pub(super) fn guarded(self, ends: fn(bool)) -> Self {
         super::filling::guard(Arc::downgrade(&self.shared), |shared| shared.broken.get(), ends);
+        parked::watch(&self.shared);
         self
     }
 
@@ -551,31 +512,6 @@ impl Pipelines {
     /// [`Self::get`] for a pipeline a later draw may want: made when nothing else is to do.
     pub fn prepare(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
         self.shared.ask(of, quad, AHEAD)
-    }
-
-    /// [`Self::prepare`] for one that is kept on disk and that nobody asked for yet. Whether it was one. (What it is made of is put together once for both.)
-    pub(super) fn prepare_kept(&self, of: &Pipeline, quad: bool) -> bool {
-        let s = &*self.shared;
-        let quad = quad && of.compute.is_none();
-        let key = key(of, quad);
-        let known = lock(&s.all).get(&key).cloned();
-        if known.as_ref().is_some_and(|made| made.asked.load(Ordering::Acquire) != NOT_ASKED) {
-            return false;
-        }
-        let made = match known {
-            Some(made) => made,
-            None => match s.describe(of, quad, compiled::name(NAMELESS, &key)) {
-                Ok(fresh) => Arc::new(fresh),
-                Err(_) => return false,
-            },
-        };
-        let (Some(recipe), Some(compiled)) = (&made.recipe, &s.compiled) else { return false };
-        let kept = recipe.code(&s.pack, s.broken.get()).is_ok_and(|(_, _, name, _)| recipe.missing(name, compiled, s.finished.get(), s.broken.get()) == Missing::Nothing);
-        if kept {
-            lock(&s.all).entry(key).or_insert(made);
-            drop(s.ask(of, quad, AHEAD));
-        }
-        kept
     }
 
     pub fn stats(&self) -> Stats {
@@ -607,21 +543,7 @@ impl Pipelines {
     pub(super) fn keep_told(&self, of: &Pipeline, quad: bool, begins: &mut dyn FnMut(Name, &dyn std::fmt::Display)) -> Result<bool, String> {
         let s = &*self.shared;
         let compiled = s.compiled.as_ref().ok_or("there is no place to keep pipelines")?;
-        let recipe = s.recipe(of, quad)?.1;
-        let why = match recipe.keep(s, compiled, begins) {
-            Err(why) if recipe.is_ours() => why,
-            done => return done,
-        };
-        // (If the driver did not take ours, what is asked for now is the usual one. With anything else that was wrong it is ours still; and one that is on
-        // the list itself says nothing better than this.)
-        let usual = s.recipe(of, quad)?.1;
-        if usual.is_ours() || usual.stays_out(&s.pack, s.broken.get()) {
-            return Err(why);
-        }
-        if recipe.is_at_ours(&s.pack, s.broken.get()) {
-            nvidia::not_taken(&recipe.programs, "the usual one is made", &why);
-        }
-        usual.keep(s, compiled, begins)
+        s.recipe(of, quad)?.1.keep(s, compiled, begins)
     }
 
     /// What [`Self::keep`] has to do for a pipeline, and the name it is kept under.
@@ -671,11 +593,6 @@ impl Pipelines {
         self.shared.compiled.as_ref().map_or(0, Compiled::not_written)
     }
 
-    /// The turn that goes on now ([`Self::turn`]).
-    pub(super) fn turn_now(&self) -> u32 {
-        self.shared.turn.load(Ordering::Relaxed)
-    }
-
     /// A draw is about to use the state of `made`: true if there is one, and then it stays for [`STAYS`] turns. If not, [`Self::get`] asks for it.
     pub(crate) fn want(&self, made: &Made) -> bool {
         made.want(self.shared.turn.load(Ordering::Relaxed))
@@ -705,10 +622,9 @@ impl Pipelines {
         let over = (count - self.most + self.most / 16).min(AT_A_TIME);
         let until = now - STAYS;
         let mut there = std::mem::take(&mut *lock(&s.there));
-        let of = |(i, m): (usize, &Arc<Made>)| (m.last.load(Ordering::Relaxed), m.there().is_some_and(|s| is_fresh(s.ahead, s.born.elapsed())), i);
-        let mut idle: Vec<(u32, bool, usize)> = there.iter().enumerate().map(of).filter(|(last, ..)| *last <= until).collect();
-        idle.sort_unstable_by_key(|&one| goes(one));
-        let (mut went, states): (Vec<usize>, Vec<_>) = idle.iter().take(over).filter_map(|&(.., i)| Some((i, there[i].take(until)?))).unzip();
+        let mut idle: Vec<(u32, usize)> = there.iter().enumerate().map(|(i, m)| (m.last.load(Ordering::Relaxed), i)).filter(|(last, _)| *last <= until).collect();
+        idle.sort_unstable();
+        let (mut went, states): (Vec<usize>, Vec<_>) = idle.iter().take(over).filter_map(|&(_, i)| Some((i, there[i].take(until)?))).unzip();
         went.sort_unstable();
         went.iter().rev().for_each(|&i| drop(there.swap_remove(i)));
         lock(&s.there).append(&mut there);
@@ -743,11 +659,14 @@ impl Drop for Pipelines {
         };
         self.shared.work.notify_all();
         for t in self.threads.drain(..) {
-            let _ = t.join();
+            // (One that stands in the driver never ends.)
+            if !parked::lost_some() {
+                let _ = t.join();
+            }
         }
         for made in left {
             if made.begin() {
-                made.finish(Err("given up: the renderer ends".to_owned()), false);
+                made.finish(Err("given up: the renderer ends".to_owned()));
             }
         }
     }
@@ -803,52 +722,9 @@ impl Shared {
         Ok(Made::new(plan, Some(recipe.signature.clone()), recipe.rectangles, Some(recipe), name))
     }
 
-    /// What a pipeline reads, and what it is made of: in the form for this card, unless the driver was seen not to take that.
+    /// What a pipeline reads, and what it is made of.
     fn recipe(&self, of: &Pipeline, quad: bool) -> Result<(Arc<Plan>, Recipe), String> {
-        let (plan, mut recipe) = self.recipe_of(Programs::of(&self.pack, of, quad)?, of, quad)?;
-        if recipe.is_ours() {
-            if recipe.stays_out(&self.pack, self.broken.get()) {
-                return self.recipe_of(Programs::usual(&self.pack, of, quad)?, of, quad);
-            }
-            let programs = &recipe.programs;
-            nvidia::takes(programs.first.own || matches!(&programs.pixel, Pixel::Of(p) if p.own), programs.pair.is_some());
-            recipe.of = Some(Box::new((of.clone(), quad)));
-        }
-        Ok((plan, recipe))
-    }
-
-    /// The driver did not take `recipe`, a form for this card: the usual one, made now and found from now on wherever the pipeline is asked for. (Its views
-    /// are bound another way, so it is a pipeline of its own, with a plan of its own.) None: that one was refused as well, for it binds the same and was
-    /// tried in the place of ours, or there is nothing to try.
-    fn usual_for(&self, recipe: &Recipe, why: &str) -> Option<Arc<Made>> {
-        let (of, quad) = &**recipe.of.as_ref()?;
-        let (pack, broken) = (&*self.pack, self.broken.get());
-        let is_at_ours = recipe.is_at_ours(pack, broken);
-        if !is_at_ours && !recipe.stays_out(pack, broken) {
-            return None;
-        }
-        // SAFETY: a plain query. (A device that is gone refuses everything, and so may one on a PC without memory.)
-        if super::filling::is_short() || unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
-            return None;
-        }
-        let key = key(of, *quad);
-        let (plan, usual) = Programs::usual(&self.pack, of, *quad).and_then(|programs| self.recipe_of(programs, of, *quad)).ok()?;
-        if usual.stays_out(pack, broken) {
-            return None;
-        }
-        let made = Arc::new(Made::new(plan, Some(usual.signature.clone()), usual.rectangles, Some(usual), compiled::name(NAMELESS, &key)));
-        made.asked.store(NOW, Ordering::Release);
-        self.asked.fetch_add(1, Ordering::AcqRel);
-        // (Of a pack that came to harm the log says so already.)
-        if is_at_ours && !recipe.came_to_harm(pack, broken) {
-            nvidia::not_taken(&recipe.programs, "the usual one runs", why);
-        }
-        self.make_one(&made);
-        lock(&self.all).insert(key, made.clone());
-        Some(made)
-    }
-
-    fn recipe_of(&self, programs: Programs, of: &Pipeline, quad: bool) -> Result<(Arc<Plan>, Recipe), String> {
+        let programs = Programs::of(&self.pack, of, quad)?;
         let inputs = programs.first.stage == Stage::Vertex && of.graphics.as_ref().is_some_and(|g| !g.inputs.is_empty());
         let mut stages = vec![(programs.first.stage, &*programs.first.bindings)];
         match &programs.pixel {
@@ -857,14 +733,24 @@ impl Shared {
             Pixel::MaskAlone => stages.push((Stage::Quad, &QUAD_MASK_BINDINGS)),
         }
         let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| self.wrong(&programs, e))?;
-        let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
+        let mut name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
+        let mut graphics = of.graphics.as_ref().map(|g| self.state_of(g, quad));
+        if let Some(g) = &mut graphics
+            && g.rasterizer.ConservativeRaster != D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+            && not_conservative(of.mesh, card::radeon(), crate::panels::on_wine(), crate::system::ram::on("XIAOHU_NATIVE_RADEON_CABLES"))
+        {
+            g.rasterizer.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+            // (Another pipeline than the one with it, which may be kept already.)
+            name = compiled::name(name, b"not conservative");
+        }
         let (signature, plan) = self.signature(bytes, plan)?;
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
         let lasting = stages.iter().all(|(_, b)| sampler_places::lasting(&b.static_samplers));
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {
             tracing::warn!("PC renderer: {programs}: a sampler that is not in the list; such pipelines are compiled anew in every run");
         }
-        Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, quad)), name, lasting, whole: AtomicBool::new(false), of: None }))
+        nvidia::takes(programs.first.own || matches!(&programs.pixel, Pixel::Of(p) if p.own), programs.pair.is_some());
+        Ok((plan, Recipe { signature, programs, rectangles, graphics, name, lasting }))
     }
 
     fn wrong(&self, programs: &Programs, why: impl std::fmt::Display) -> String {
@@ -916,7 +802,9 @@ impl Shared {
                 // SAFETY: this thread's own priority.
                 let _ = unsafe { SetThreadPriority(GetCurrentThread(), if behind { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL }) };
             }
+            let at_it = parked::AtIt::with(&made, ahead);
             self.make_one(&made);
+            drop(at_it);
             if ahead {
                 lock(&self.queues).at_ahead -= 1;
                 // (Whoever left the next one to others because too many were at it.)
@@ -963,21 +851,16 @@ impl Shared {
             result = tried();
         }
         let micros = began.elapsed().as_micros() as u64;
-        // (From disk, and the driver at work for long all the same: [`super::finished::loaded`]. Only what a draw waits for.)
-        let work = (now && matches!(result, Ok((_, true)))).then(|| began.elapsed().mul_f64((at_work.share() / 100.0).clamp(0.0, 1.0)));
         if now && began.elapsed() >= LONG && self.long.fetch_add(1, Ordering::AcqRel) < TOLD {
             let from = match &result {
                 Ok((_, true)) => "from disk",
                 Ok(_) => "compiled",
                 Err(_) => "refused",
             };
-            // (Whether one waited is not known here where the other form may have drawn instead.)
-            let did = if super::relative::on() { "a draw wanted it, which took" } else { "a draw waited" };
-            tracing::info!("PC renderer: {}: {did} {:.0} ms for it ({from}); its thread was at work for {:.0} % of that", recipe.programs, micros as f64 / 1000.0, at_work.share());
+            tracing::info!("PC renderer: {}: a draw waited {:.0} ms for it ({from}); its thread was at work for {:.0} % of that", recipe.programs, micros as f64 / 1000.0, at_work.share());
         }
         match &result {
-            // (What nobody waits for holds no frame up.)
-            Ok((_, false)) if now => slow::spent(On::Compiled, began.elapsed()),
+            Ok((_, false)) => slow::spent(On::Compiled, began.elapsed()),
             Ok(_) if began.elapsed() >= LONG && at_work.share() < 50.0 => slow::spent(On::Stood, began.elapsed()),
             _ => {}
         }
@@ -990,19 +873,11 @@ impl Shared {
         });
         self.micros.fetch_add(micros, Ordering::AcqRel);
         self.longest_micros.fetch_max(micros, Ordering::AcqRel);
-        if let Err(why) = &result
-            && let Some(usual) = self.usual_for(recipe, why)
-        {
-            let _ = made.instead.set(usual);
-        }
         let there = result.is_ok();
         if there { &self.made } else { &self.failed }.fetch_add(1, Ordering::AcqRel);
-        made.finish(result, !now);
+        made.finish(result);
         if there {
             lock(&self.there).push(made.clone());
-        }
-        if let Some(work) = work {
-            super::finished::loaded(work);
         }
     }
 }
@@ -1088,8 +963,8 @@ struct Programs {
     pair: Option<[Code; 2]>,
 }
 
-/// The pass that notes where breakable glass is see-through, before it is drawn. On AMD's RX 6000 and 9000 cards it brings the driver down or stops the
-/// card for good; on RX 7000 cards it runs. Car windows may look darker without. (From NOTICE#04, GPL-3.0-or-later: VGLALALA.)
+/// The pass that notes where breakable glass is see-through, before it is drawn. On AMD's cards it brings the driver down or stops the card for good: seen
+/// on RX 6000 and 9000. Our classic engine leaves it out on RX 7000 too. Car windows may look darker without. (From NOTICE#04, GPL-3.0-or-later: VGLALALA.)
 const GLASS: u64 = 0xcad3_ecfd_cdcf_2a7d;
 
 /// The same pass for the glass of car lamps. With it the lamps sparkle on Radeons; the glass itself is drawn by other programs and stays.
@@ -1097,11 +972,20 @@ const LAMP_GLASS: u64 = 0x3f1c_61d9_54b4_6f31;
 /// A mesh program over which RX 9000 cards were lost. (These two as in our classic engine.)
 const LOSES_RX_9000: u64 = 0x06a8_af4c_9121_76a2;
 
-/// Whether the renderer's card goes without the program `hash`. `rx_9000`: it is one of those for sure. (The last two are AMD's own driver's, which
-/// there is under Windows alone.)
+/// The mesh program of cables. The engine asks for conservative rasterization in one of its pipelines, and RX 7000 cards are lost in its draws.
+const CABLES: u64 = 0x38ad_582f_523f_d7cf;
+
+/// Whether the pipelines of mesh program `mesh` are made without the conservative rasterization the engine asks for. Cables far away get a little thinner.
+/// (As in our classic engine; AMD's own driver, under Windows. `asked`: `XIAOHU_NATIVE_RADEON_CABLES`, `0`: as the engine asks.)
+fn not_conservative(mesh: Option<u64>, card: Option<Radeon>, wine: bool, asked: bool) -> bool {
+    asked && !wine && card == Some(Radeon::Rdna3) && mesh == Some(CABLES)
+}
+
+/// Whether the renderer's card goes without the program `hash`. `rx_9000`: it is one of those for sure. (Under Windows AMD's own driver has trouble with
+/// all three; under Wine there is another, and there the glass alone, which RX 7000 cards draw.)
 fn left_out(hash: u64, card: Option<Radeon>, rx_9000: bool, wine: bool) -> bool {
     match hash {
-        GLASS => matches!(card, Some(Radeon::Rdna2 | Radeon::Later)),
+        GLASS => card.is_some() && (!wine || card != Some(Radeon::Rdna3)),
         LAMP_GLASS => card.is_some() && !wine,
         LOSES_RX_9000 => rx_9000 && !wine,
         _ => false,
@@ -1121,17 +1005,7 @@ impl std::fmt::Display for Programs {
 }
 
 impl Programs {
-    /// In the form this card runs fastest, if its pack has one.
     fn of(pack: &Pack, p: &Pipeline, quad: bool) -> Result<Self, String> {
-        Self::chosen(pack, p, quad, true)
-    }
-
-    /// As every card runs them.
-    fn usual(pack: &Pack, p: &Pipeline, quad: bool) -> Result<Self, String> {
-        Self::chosen(pack, p, quad, false)
-    }
-
-    fn chosen(pack: &Pack, p: &Pipeline, quad: bool, ours: bool) -> Result<Self, String> {
         let (stage, hash) = match (p.compute, p.mesh, p.vertex) {
             (Some(h), None, None) if p.pixel.is_none() => (Stage::Compute, h),
             (None, Some(h), None) if p.graphics.is_some() => (Stage::Mesh, h),
@@ -1143,17 +1017,17 @@ impl Programs {
             let is_own = own.is_some();
             own.map_or_else(|| pack.program(hash, stage), Ok).map(|p| Shader { stage, hash, code: p.code, bindings: p.bindings, own: is_own })
         };
-        if let (Some(m), Some(h), false, true) = (p.mesh, p.pixel, quad, ours)
+        if let (Some(m), Some(h), false) = (p.mesh, p.pixel, quad)
             && let Some(nvidia::Pair { codes, stands: [first, pixel] }) = nvidia::pair(pack, m, h)
         {
             return Ok(Self { first: shader(Stage::Mesh, m, first)?, pixel: Pixel::Of(shader(Stage::Pixel, h, pixel)?), pair: Some(codes) });
         }
-        let form = |hash, stage, behind| if ours { nvidia::program(pack, hash, stage, behind) } else { None };
-        let first = shader(stage, hash, form(hash, stage, None))?;
+        // In the form this card runs fastest, if its pack has one.
+        let first = shader(stage, hash, nvidia::program(pack, hash, stage, None))?;
         let pixel = match p.pixel {
             Some(h) => {
                 let stage = if quad { Stage::Quad } else { Stage::Pixel };
-                Pixel::Of(shader(stage, h, form(h, stage, p.mesh))?)
+                Pixel::Of(shader(stage, h, nvidia::program(pack, h, stage, p.mesh))?)
             }
             None if quad => Pixel::MaskAlone,
             None => Pixel::None,
@@ -1172,7 +1046,6 @@ impl Programs {
     /// Has the pack look whether these are what was written in it, for something is wrong with them.
     fn look(&self, pack: &Pack) {
         pack.look_at(&self.first.code);
-        self.pair.iter().flatten().for_each(|code| pack.look_at(code));
         if self.first.stage == Stage::Mesh {
             joined::of(pack, self.first.hash).iter().for_each(|code| pack.look_at(code));
         }
@@ -1249,55 +1122,22 @@ struct Recipe {
     name: Name,
     /// What is compiled in one run is of use in the next ([`sampler_places`]).
     lasting: bool,
-    /// The driver's compiler crashed on it without what its pixel program does not read: it stays whole ([`meshtrim`]).
-    whole: AtomicBool,
-    /// Of what it is a form for this card ([`Self::is_ours`]), to make the usual one of should the driver not take it.
-    of: Option<Box<(Pipeline, bool)>>,
 }
 
 impl Recipe {
-    /// Whether something in it is no usual form ([`nvidia`]).
-    fn is_ours(&self) -> bool {
-        let programs = &self.programs;
-        programs.first.own || programs.pair.is_some() || matches!(&programs.pixel, Pixel::Of(p) if p.own)
-    }
-
-    /// Whether the driver does not take it, nor what else the pack has with the same bindings.
-    fn stays_out(&self, pack: &Pack, broken: Option<&Broken>) -> bool {
-        self.lasting && broken.is_some_and(|b| self.code(pack, broken).is_ok_and(|(_, _, name, _)| b.has(name)))
-    }
-
-    /// Whether one of these codes is a form for this card. (In the place of one there may be the usual one, in the same pipeline: [`Self::code`].)
-    fn holds_ours(&self, first: &[u8], pixel: Option<&[u8]>) -> bool {
-        let programs = &self.programs;
-        let is = |ours: &Code, code: Option<&[u8]>| code == Some(&**ours);
-        programs.pair.as_ref().is_some_and(|[a, b]| is(a, Some(first)) && is(b, pixel))
-            || (programs.first.own && is(&programs.first.code, Some(first)))
-            || matches!(&programs.pixel, Pixel::Of(p) if p.own && is(&p.code, pixel))
-    }
-
-    /// Whether what is made of it now is a form for this card. (Where nothing can be, the usual one is worth a try.)
-    fn is_at_ours(&self, pack: &Pack, broken: Option<&Broken>) -> bool {
-        self.is_ours() && self.code(pack, broken).map_or(true, |(first, pixel, ..)| self.holds_ours(&first, pixel.as_deref()))
-    }
-
-    /// Whether what is made of it now is not what was written in the pack.
-    fn came_to_harm(&self, pack: &Pack, broken: Option<&Broken>) -> bool {
-        self.code(pack, broken).is_ok_and(|(first, pixel, ..)| pack.came_to_harm(&first) || matches!(&pixel, Some(Taken::Of(code)) if pack.came_to_harm(code)))
-    }
-
     /// The pipeline, and whether the driver had made it before and only had to be given that back.
     fn make(&self, device: &ID3D12Device2, pack: &Pack, compiled: Option<&Compiled>, broken: Option<&Broken>) -> Result<(ID3D12PipelineState, bool), String> {
-        let tried = Cell::new(None);
+        let own = Cell::new(false);
         let make = || {
             if self.is_left_out() {
                 return Err("AMD's driver does not come back from it on this card, so it is left out".into());
             }
-            let (first, pixel, name, _) = self.code(pack, broken)?;
-            tried.set(Some(name));
+            let (first, pixel, name, is) = self.code(pack, broken)?;
+            own.set(is);
             if self.lasting && broken.is_some_and(|b| b.has(name)) {
                 return Err(format!("this driver's compiler crashes on it, so it is left out ({name:032x})"));
             }
+            parked::hands(name);
             let Some(compiled) = compiled.filter(|_| self.lasting) else { return Ok((self.make_of(device, &first, pixel.as_deref(), None)?, false)) };
             if let Some(blob) = compiled.get(name) {
                 if let Ok(state) = self.make_of(device, &first, pixel.as_deref(), Some(&blob)) {
@@ -1307,80 +1147,49 @@ impl Recipe {
             }
             let made = self.compile(device, &first, pixel.as_deref(), compiled, broken, name);
             if let Err(why) = &made {
-                self.refused(device, pack, broken, (&first, pixel.as_ref(), name), why);
+                self.refused(device, pack, broken, name, is, why);
             }
             made.map(|state| (state, false))
         };
-        loop {
-            match make() {
-                Err(why) if !self.has_another(pack, broken, tried.take()) => return Err(self.wrong(pack, &why)),
-                Err(_) => {}
-                made => return made,
-            }
-        }
+        // (One that has just gone on the list may have another form of the program behind it.)
+        make().or_else(|why| if !own.get() && self.is_own(pack, broken) { make() } else { Err(why) }).map_err(|why: String| self.wrong(pack, &why))
     }
 
-    /// `tried` did not become anything. If it has just gone on the list there may be another form of the program behind it. (Each time round one more is on
-    /// the list, so this ends.)
-    fn has_another(&self, pack: &Pack, broken: Option<&Broken>, tried: Option<Name>) -> bool {
-        tried.is_some_and(|tried| self.code(pack, broken).is_ok_and(|(_, _, name, is)| is && name != tried && !broken.is_some_and(|b| b.has(name))))
-    }
-
-    /// The driver refused pipeline `name`, made of these codes. Where there is something else that binds the same, that is taken from now on: the two
-    /// programs as they are without a pair's, the usual one beside ours, or the plain form. With this card, driver and build of Direct3D, for the list is of
-    /// those. And a form for this card goes on it in any case: what stands behind that is a pipeline of its own ([`Shared::usual_for`]). A usual one
-    /// that has nothing behind it does not: it may have been refused for something that is not there the next time, and every card runs it.
-    fn refused(&self, device: &ID3D12Device2, pack: &Pack, broken: Option<&Broken>, (first, pixel, name): (&Code, Option<&Taken>, Name), why: &str) {
+    /// The driver refused pipeline `name`. Where the pack has its program in a plain form too, or its two as they are without a pair's, that is taken from
+    /// now on: with this card, driver and build of Direct3D, for the list is of those. (`is`: it was that other form.) Where there is none AMD's driver is not
+    /// asked again either: each start would, and each draw of the game's that wants it.
+    fn refused(&self, device: &ID3D12Device2, pack: &Pack, broken: Option<&Broken>, name: Name, is: bool, why: &str) {
         let of = &self.programs.first;
-        let ours = self.holds_ours(first, pixel.map(|p| &**p));
-        let instead = match &self.programs.pair {
-            Some([a, b]) => (**a == **first && pixel.is_some_and(|p| **p == **b)).then_some("the form of its programs without a pair's"),
-            None if *of.code != **first => None,
-            None if pack.usual_instead(of.hash, of.stage, first).is_some() => Some("its usual form"),
-            None => (!of.own && pack.plain(of.hash, of.stage).is_some()).then_some("its plain form"),
-        };
-        if instead.is_none() && !ours {
+        // SAFETY: a plain query. (A device that is gone refuses everything.)
+        let answers = || !super::filling::is_short() && unsafe { device.GetDeviceRemovedReason() }.is_ok();
+        let other = !is && (pack.plain(of.hash, of.stage).is_some() || self.programs.pair.is_some());
+        if !other {
+            if let Some(broken) = broken.filter(|broken| super::filling::amds_compiler() && !broken.has(name) && !for_want_of_memory(why) && answers()) {
+                tracing::warn!("PC renderer: the driver refuses {} ({why}), and is not asked again ({name:032x})", self.programs);
+                broken.add_refused(name, &self.programs.to_string(), why);
+            }
             return;
         }
-        // SAFETY: a plain query. (A device that is gone refuses everything.)
-        let Some(broken) = broken.filter(|_| !super::filling::is_short() && unsafe { device.GetDeviceRemovedReason() }.is_ok()) else { return };
-        // (The next start makes the pack anew, and has the same name for what is whole then.)
-        let codes = [Some(first), pixel.and_then(|p| if let Taken::Of(code) = p { Some(code) } else { None })];
-        if codes.iter().flatten().any(|code| pack.came_to_harm(code)) {
-            return codes.iter().flatten().for_each(|code| pack.look_at(code));
-        }
-        broken.add(name, &format!("{}{}", self.programs, if ours { nvidia::IN_THIS_FORM } else { "" }));
-        match instead {
-            Some(form) if ours => nvidia::not_taken(&self.programs, &format!("{form} is made ({name:032x})"), why),
-            Some(form) => tracing::warn!("PC renderer: the driver refuses {}, so {form} is made ({name:032x})", self.programs),
-            // (Whoever makes the usual one says so.)
-            None => {}
+        if let Some(broken) = broken.filter(|_| answers()) {
+            let form = if self.programs.pair.is_some() { "the form of its programs without a pair's" } else { "its plain form" };
+            tracing::warn!("PC renderer: the driver refuses {}, so {form} is made ({name:032x})", self.programs);
+            broken.add(name, &self.programs.to_string());
         }
     }
 
     /// What it is made of, and the name it is kept under. In the place of one this driver cannot compile it is another form of the program (then
-    /// `true`): the same without what [`meshtrim`] does; of one of ours ([`super::renewed`], [`nvidia`]) the pack's own; else the plain one, if the pack
-    /// has it.
+    /// `true`): of one of ours ([`super::renewed`]) the pack's own, else the plain one, if the pack has it.
     fn code(&self, pack: &Pack, broken: Option<&Broken>) -> Result<(Code, Option<Taken>, Name, bool), String> {
         let (first, pixel) = self.programs.code(pack)?;
         let name = self.name_with(&first, pixel.as_deref());
         if self.lasting && broken.is_some_and(|b| b.has(name)) {
-            if self.trims(&first, pixel.as_deref()) {
-                self.whole.store(true, Ordering::Relaxed);
-                let name = self.name_with(&first, pixel.as_deref());
-                if !broken.is_some_and(|b| b.has(name)) {
-                    return Ok((first, pixel, name, true));
-                }
-            }
             if self.programs.pair.is_some() {
                 let (first, pixel) = self.programs.unpaired(pack)?;
                 let name = self.name_with(&first, pixel.as_deref());
                 return Ok((first, pixel, name, true));
             }
             let of = &self.programs.first;
-            // (The plain form binds what the usual one does. One of ours that binds something else would run it with the wrong views.)
-            let plain = || if of.own { None } else { pack.plain(of.hash, of.stage) };
-            if let Some(own) = pack.own(of.hash, of.stage, &first).or_else(|| pack.usual_instead(of.hash, of.stage, &first)).or_else(plain) {
+            if let Some(own) = pack.own(of.hash, of.stage, &first).or_else(|| pack.plain(of.hash, of.stage)) {
                 let name = self.name_with(&own, pixel.as_deref());
                 return Ok((own, pixel, name, true));
             }
@@ -1395,7 +1204,6 @@ impl Recipe {
     }
 
     /// Whether it would be that other form now.
-    #[cfg(test)]
     fn is_own(&self, pack: &Pack, broken: Option<&Broken>) -> bool {
         self.code(pack, broken).is_ok_and(|(.., own)| own)
     }
@@ -1415,10 +1223,10 @@ impl Recipe {
     /// Has the driver do what is missing. `Ok(false)`: nothing was, or it never will be made.
     fn keep(&self, s: &Shared, compiled: &Compiled, begins: &mut dyn FnMut(Name, &dyn std::fmt::Display)) -> Result<bool, String> {
         let (device, finished) = (&s.device, s.finished.get());
-        let tried = Cell::new(None);
-        let mut keep = || -> Result<bool, String> {
-            let (first, pixel, name, _) = self.code(&s.pack, s.broken.get())?;
-            tried.set(Some(name));
+        let own = Cell::new(false);
+        let mut keep = || {
+            let (first, pixel, name, is) = self.code(&s.pack, s.broken.get())?;
+            own.set(is);
             let missing = self.missing(name, compiled, finished, s.broken.get());
             if matches!(missing, Missing::Nothing | Missing::Never) {
                 return Ok(false);
@@ -1429,24 +1237,19 @@ impl Recipe {
             if half.is_none_or(|half| self.make_of(device, &first, pixel.as_deref(), Some(&half)).is_err()) {
                 let made = self.compile(device, &first, pixel.as_deref(), compiled, s.broken.get(), name);
                 if let Err(why) = &made {
-                    self.refused(device, &s.pack, s.broken.get(), (&first, pixel.as_ref(), name), why);
+                    self.refused(device, &s.pack, s.broken.get(), name, is, why);
                 }
                 made?;
             }
             finished.inspect(|f| f.add(name));
             Ok(true)
         };
-        loop {
-            match keep() {
-                Err(why) if !self.has_another(&s.pack, s.broken.get(), tried.take()) => return Err(self.wrong(&s.pack, &why)),
-                Err(_) => {}
-                kept => return kept,
-            }
-        }
+        keep().or_else(|why| if !own.get() && self.is_own(&s.pack, s.broken.get()) { keep() } else { Err(why) }).map_err(|why: String| self.wrong(&s.pack, &why))
     }
 
     fn wrong(&self, pack: &Pack, why: &str) -> String {
         self.programs.look(pack);
+        super::record::refused(&self.programs, why);
         format!("{}: {why}", self.programs)
     }
 
@@ -1469,31 +1272,15 @@ impl Recipe {
     fn name_with(&self, first: &[u8], pixel: Option<&[u8]>) -> Name {
         let name = compiled::name(self.name, mark(first));
         let name = pixel.map_or(name, |p| compiled::name(name, mark(p)));
-        // (What is left out of the two follows from them, and need not be worked out to know the name.)
-        let name = if self.trims(first, pixel) { compiled::name(name, meshtrim::version()) } else { name };
         // (The stage between them is ours, and may change from one version of this program to the next.)
         let between = if self.rectangles == Rectangles::GeometryStage { rectangles::stage(first).ok() } else { None };
         between.map_or(name, |stage| compiled::name(name, mark(stage)))
-    }
-
-    /// Whether the mesh program hands on so much that is not read that the card would hold more of its groups without ([`meshtrim`]).
-    fn trims(&self, first: &[u8], pixel: Option<&[u8]>) -> bool {
-        self.programs.first.stage == Stage::Mesh && nvidia::trims() && !self.whole.load(Ordering::Relaxed) && pixel.is_some_and(|pixel| meshtrim::may(first, pixel))
     }
 
     /// The pipeline state with these two codes for the programs, and what the driver made of it before, if that is known.
     fn make_of(&self, device: &ID3D12Device2, first: &[u8], pixel: Option<&[u8]>, before: Option<&[u8]>) -> Result<ID3D12PipelineState, String> {
         #[cfg(test)]
         super::broken::tests::crash_on_purpose(&self.programs);
-        if let Some([first, pixel]) = pixel.filter(|_| self.trims(first, pixel)).and_then(|pixel| meshtrim::trim(first, pixel)) {
-            // SAFETY: as below.
-            match self.described(&first, Some(&pixel), before, |desc| unsafe { device.CreatePipelineState(desc) }) {
-                Err(why) if before.is_none() => tracing::warn!("PC renderer: {} stays as it is, for without what nothing reads the driver refuses it: {why}", self.programs),
-                // (What is kept under its name may be the whole one, which the driver took in an earlier run.)
-                Err(_) => {}
-                made => return made,
-            }
-        }
         // SAFETY: a description that is whole while this is asked.
         self.described(first, pixel, before, |desc| unsafe { device.CreatePipelineState(desc) })
     }
@@ -1707,12 +1494,11 @@ pub(super) fn key(p: &Pipeline, quad: bool) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::super::bindings::tests::{Data, MESH, PIXEL, VERTEX};
     use super::super::created::{self, plain as state};
     use super::super::pack::tests::{pack, real};
-    use super::super::pack::{OWN, PACKED, PLAIN, USUAL};
     use super::super::plan::WordsAt;
     use super::*;
     use crate::d3d::tests::{complaints, device};
@@ -1734,22 +1520,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn of_those_nobody_wanted_the_likeliest_go_last() {
-        let mut idle = [(0, false, 0), (3, false, 1), (0, true, 2), (0, false, 3), (2, true, 4), (0, false, 5), (0, true, 6), (2, false, 7)];
-        idle.sort_unstable_by_key(|&one| goes(one));
-        // Made ahead: from the end of the list to its beginning. Then the new ones, then those a draw wanted, the longest ago first.
-        assert_eq!(idle.map(|(.., place)| place), [5, 3, 0, 6, 2, 4, 7, 1]);
-        // Preloaded states never count as fresh, so late preload waves go before earlier, likelier ones even within FRESH.
-        assert!(!is_fresh(true, Duration::ZERO));
-        assert!(is_fresh(false, Duration::ZERO) && !is_fresh(false, FRESH));
+    fn some_of_amds_cards_go_without_the_pass_for_glass() {
+        let of = |hash| [Some(Radeon::Rdna2), Some(Radeon::Later), Some(Radeon::Rdna3), None].map(|card| left_out(hash, card, false, false));
+        assert_eq!((of(GLASS), of(LAMP_GLASS), of(GLASS + 1)), ([true, true, true, false], [true, true, true, false], [false; 4]));
+        assert_eq!([false, true].map(|rx_9000| left_out(LOSES_RX_9000, Some(Radeon::Later), rx_9000, false)), [false, true]);
+        assert_eq!([GLASS, LAMP_GLASS, LOSES_RX_9000].map(|hash| left_out(hash, Some(Radeon::Later), true, true)), [true, false, false]);
+        assert_eq!([Some(Radeon::Rdna2), Some(Radeon::Rdna3), None].map(|card| left_out(GLASS, card, false, true)), [true, false, false]);
     }
 
     #[test]
-    fn some_of_amds_cards_go_without_the_pass_for_glass() {
-        let of = |hash| [Some(Radeon::Rdna2), Some(Radeon::Later), Some(Radeon::Rdna3), None].map(|card| left_out(hash, card, false, false));
-        assert_eq!((of(GLASS), of(LAMP_GLASS), of(GLASS + 1)), ([true, true, false, false], [true, true, true, false], [false; 4]));
-        assert_eq!([false, true].map(|rx_9000| left_out(LOSES_RX_9000, Some(Radeon::Later), rx_9000, false)), [false, true]);
-        assert_eq!([GLASS, LAMP_GLASS, LOSES_RX_9000].map(|hash| left_out(hash, Some(Radeon::Later), true, true)), [true, false, false]);
+    fn cables_are_not_conservative_on_an_rx_7000() {
+        let cards = [Some(Radeon::Rdna2), Some(Radeon::Rdna3), Some(Radeon::Later), None];
+        assert_eq!(cards.map(|card| not_conservative(Some(CABLES), card, false, true)), [false, true, false, false]);
+        let rx_7000 = |mesh, wine, asked| not_conservative(mesh, Some(Radeon::Rdna3), wine, asked);
+        assert!(!rx_7000(Some(CABLES + 1), false, true) && !rx_7000(None, false, true) && !rx_7000(Some(CABLES), true, true) && !rx_7000(Some(CABLES), false, false));
     }
 
     #[test]
@@ -1990,13 +1774,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
-        let with = |free: u64, room| [8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20), free << 30, room));
-        assert_eq!([with(4, None), with(4, Some(1024)), with(4, Some(2048))], [[KEPT, KEPT, 2 * KEPT, 4 * KEPT]; 3]);
-        // NVIDIA's driver as it is without the launcher's tool.
-        assert_eq!([with(4, Some(512)), with(14, Some(512))], [[KEPT; 4]; 2]);
-        // 16 GB with most of it free have room for twice as many, 12 GB never.
-        let kept = |gb: u64, free: u64| kept_with((gb << 30) - (900 << 20), free << 30, None);
-        assert_eq!([(16, 9), (16, 10), (12, 11), (32, 24)].map(|(gb, free)| kept(gb, free)), [KEPT, 2 * KEPT, KEPT, 2 * KEPT]);
+        assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
         assert!(kept_here() >= KEPT);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();
@@ -2141,127 +1919,6 @@ pub(crate) mod tests {
         assert_eq!((s.made, s.gone, s.waiting, going()), (2, 1, 0, 1));
     }
 
-    /// What was first drawn with together in an earlier run is wanted together again: a draw that waits for one has the others made too.
-    #[test]
-    fn a_draw_that_waits_brings_what_was_met_beside_it() {
-        use super::super::ahead::{Drawn, tests::of};
-        use super::super::programs::Programs;
-        let (Some(device), Some(pack)) = (device(), small_pack("beside")) else { return };
-        let at = super::super::compiled::tests::folder("beside");
-        let compiled = Compiled::open(&at, super::super::compiled::card(&device).unwrap()).unwrap();
-        let pipelines = Pipelines::with(&device, pack, 3, Some(compiled)).unwrap();
-        let all: Vec<Arc<[u8]>> = (1..=300).map(triangle).collect();
-        let (drawn, _) = Drawn::open(&at).unwrap();
-        for (n, words) in all.iter().enumerate() {
-            drawn.note(&of(words), false, words);
-            // (The last hundred would have to be compiled.)
-            assert!(n >= 200 || pipelines.keep(&of(words), false) == Ok(true));
-        }
-        drop(drawn);
-        // (A thread writes them: until it has, one is not from disk.)
-        let began = Instant::now();
-        while pipelines.shared.compiled.as_ref().map_or(0, Compiled::to_come) > 0 && began.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let words = all.clone();
-        let programs = Programs::new(pipelines, Box::new(move |object| Some(words[object - 1].clone())), Duration::from_secs(20)).noted_in(Some(Drawn::open(&at).unwrap().0));
-        let draw = |object: usize| assert!(programs.ready(&programs.of(object).unwrap(), false).is_some());
-        let made = || {
-            let began = Instant::now();
-            while programs.waiting() > 0 && began.elapsed() < Duration::from_secs(20) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let s = programs.pipelines.stats();
-            (s.made, s.from_disk)
-        };
-        draw(70);
-        // (The thread that draws made its own and no other.)
-        assert_eq!(made(), (1, 1));
-        programs.bring_neighbours();
-        let (first, from_disk) = made();
-        assert!((60..=130).contains(&first) && from_disk == first, "{first} made, {from_disk} of them from disk");
-        // Its neighbours are there: they wait for nothing, and bring nothing.
-        (65..128).for_each(draw);
-        programs.bring_neighbours();
-        assert_eq!(made(), (first, first));
-        // What is not kept on disk is only made when it is drawn with, and brings no others.
-        draw(290);
-        programs.bring_neighbours();
-        assert_eq!(made(), (first + 1, first));
-        drop(programs);
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    /// With `XIAOHU_NATIVE_PC_RENDER_RELATIVES=1`: what fades is drawn whole, but only where the world has its colours; the other way round everywhere.
-    #[test]
-    fn a_draw_takes_the_other_form_while_its_own_is_not_there() {
-        use super::super::{programs::Programs, relative::tests::ON};
-        const COLOURS: u64 = 6;
-        let three = "struct T { float4 a : SV_Target0; float4 b : SV_Target1; float2 c : SV_Target2; }; T main() { return (T)1; }";
-        let (Some(device), Some(corners), Some(colours)) = (device(), compiled("vs_6_0", TRIANGLE), compiled("ps_6_0", three)) else { return };
-        let (depth_word, pixel) = (Data { words: vec![[1, 1, 0, 3]], ..Data::of(VERTEX) }.written(), Data::of(PIXEL).written());
-        let pack = pack("relatives", &[(V_TRIANGLE, 1, 0, depth_word, corners), (COLOURS, 2, 0, pixel.clone(), colours.clone()), (COLOURS, 0, 0, pixel, colours)]);
-        // The world's colours, its depth alone, and another depth.
-        let part = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, words: &[u32]| {
-            [&[kind.0 as u32, 4 * words.len() as u32][..], words].concat().into_iter().flat_map(u32::to_le_bytes).collect::<Vec<u8>>()
-        };
-        let words = |pixel: bool, depth: u32| -> Arc<[u8]> {
-            let mut d = vec![1 + u8::from(pixel), 0];
-            d.extend(V_TRIANGLE.to_le_bytes());
-            if pixel {
-                d.push(1);
-                d.extend(COLOURS.to_le_bytes());
-            }
-            d.push(1);
-            d.extend(part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, &[u32::MAX]));
-            d.extend(part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, &[depth]));
-            d.extend(part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, &[D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 as u32]));
-            if pixel {
-                d.extend(part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, &[29, 28, 34, 0, 0, 0, 0, 0, 3]));
-            }
-            d.into()
-        };
-        let all = [words(true, 20), words(false, 20), words(false, 40)];
-        let of = all.each_ref().map(|w| created::pipeline(w).expect("a description"));
-        // (No thread makes anything, and no draw waits: what is not there is left out.)
-        let describe = Box::new(move |object: usize| Some(all[object - 1].clone()));
-        let programs = Programs::new(Pipelines::new(&device, Arc::new(pack), 0).unwrap(), describe, Duration::ZERO);
-        let [world, depth, other] = [1, 2, 3].map(|object| programs.of(object).expect("described"));
-        let make = |n: usize, quad| {
-            let made = programs.pipelines.get(&of[n], quad);
-            programs.pipelines.shared.make_one(&made);
-            assert!(made.state().is_some(), "{:?}", made.failed());
-        };
-        let is = |drawn: Option<&Arc<Made>>, n: usize, quad| drawn.is_some_and(|made| Arc::ptr_eq(made, &programs.pipelines.get(&of[n], quad)));
-        make(0, false);
-        make(1, false);
-        assert!([&world, &depth, &other].iter().all(|p| programs.ready(p, true).is_none()), "nobody draws with another form without the switch");
-        make(2, true);
-        assert!(programs.ready(&other, false).is_none());
-        ON.set(true);
-        assert!(is(programs.ready(&world, true), 0, false), "it is drawn whole");
-        assert!(programs.ready(&depth, true).is_none(), "the depth alone is not");
-        assert!(is(programs.ready(&other, false), 2, true), "the form that can leave pixels out leaves none out");
-        let line = programs.line();
-        assert!(line.ends_with("for 2 that were not there yet the other form drew: 1 draws of what should fade, whole, and 1 that look the same"), "{line}");
-        // As soon as their own are there, those draw.
-        make(0, true);
-        make(2, false);
-        assert!(is(programs.ready(&world, true), 0, true) && is(programs.ready(&other, false), 2, false));
-        ON.set(false);
-    }
-
-    /// The engine's words for a pipeline that draws the triangle, one for each `mask`.
-    fn triangle(mask: u32) -> Arc<[u8]> {
-        let part = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, value: u32| [kind.0 as u32, 4, value].map(u32::to_le_bytes).concat();
-        let of = [
-            part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, mask),
-            part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT_D32_FLOAT.0 as u32),
-            part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 as u32),
-        ];
-        [&[1, 0][..], &V_TRIANGLE.to_le_bytes(), &[1], &of.concat()].concat().into()
-    }
-
     /// Draws on several threads want pipelines while others go: none is left out, and none has a state that is gone.
     #[test]
     fn a_state_somebody_draws_with_does_not_go() {
@@ -2273,7 +1930,16 @@ pub(crate) mod tests {
         const OF: usize = 64;
         const THREADS: usize = 4;
         let (Some(device), Some(pack)) = (device(), small_pack("race")) else { return };
-        let all: Vec<Arc<[u8]>> = (1..=OF as u32).map(triangle).collect();
+        let words = |mask: u32| -> Arc<[u8]> {
+            let part = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, value: u32| [kind.0 as u32, 4, value].map(u32::to_le_bytes).concat();
+            let of = [
+                part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, mask),
+                part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT_D32_FLOAT.0 as u32),
+                part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 as u32),
+            ];
+            [&[1, 0][..], &V_TRIANGLE.to_le_bytes(), &[1], &of.concat()].concat().into()
+        };
+        let all: Vec<Arc<[u8]>> = (1..=OF as u32).map(words).collect();
         let describe = Box::new(move |object: usize| Some(all[object - 1].clone()));
         let programs = Programs::new(Pipelines::new(&device, pack, 3).unwrap().at_most(8), describe, Duration::from_secs(20));
         /// How often a thread came round, and the state it draws with now.
@@ -2523,187 +2189,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&at);
     }
 
-    /// Pipelines nobody makes by himself, which keep what is made and what is refused in the folder `at`.
-    fn keeping(device: &ID3D12Device, pack: &Arc<Pack>, at: &Path) -> Pipelines {
-        use super::super::compiled::{Compiled, card};
-        let head = card(device).expect("the card");
-        let kept = Compiled::open(at, card(device).expect("the card")).expect("the files");
-        Pipelines::with(device, pack.clone(), 0, Some(kept)).unwrap().without(Some(Broken::open(at, &head)))
-    }
-
-    /// An empty folder for that.
-    fn emptied(name: &str) -> PathBuf {
-        let at = std::env::temp_dir().join(format!("xiaohu_native_pc_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&at);
-        std::fs::create_dir_all(&at).unwrap();
-        at
-    }
-
-    /// What is on the list there, without the names.
-    fn listed(at: &Path) -> Vec<String> {
-        let text = std::fs::read_to_string(at.join(super::super::broken::FILE)).unwrap_or_default();
-        text.lines().skip(1).map(|line| line.split_once(' ').expect("a name").1.to_owned()).collect()
-    }
-
-    fn meshed(mesh: u64, pixel: Option<u64>, graphics: Graphics) -> Pipeline {
-        Pipeline { compute: None, mesh: Some(mesh), vertex: None, pixel, graphics: Some(graphics) }
-    }
-
-    /// [`MESH_TRIANGLE`], and another program that binds the same.
-    fn two_meshes() -> Option<[Vec<u8>; 2]> {
-        Some([compiled("ms_6_5", MESH_TRIANGLE)?, compiled("ms_6_5", &MESH_TRIANGLE.replace("? 3 :", "? 4 :"))?])
-    }
-
-    /// (No program of ours is refused by any driver there is. One whose binding data leaves something out stands for it.)
-    #[test]
-    fn where_the_driver_does_not_take_a_form_for_this_card_the_usual_one_runs() {
-        use super::super::broken::InHand;
-        use super::super::nvidia::tests::{GRASS, as_if};
-        use super::super::programs::Programs as Drawn;
-        const WITHOUT_WORDS: &str = "struct V { float4 at : SV_Position; };
-            [outputtopology(\"triangle\")] [numthreads(1, 1, 1)] void main(out vertices V v[3], out indices uint3 t[1]) {
-                SetMeshOutputCounts(3, 1); t[0] = uint3(0, 1, 2); for (uint n = 0; n < 3; ++n) v[n].at = float4(n & 1, n >> 1, 0.5, 1); }";
-        let (Some(device), Some([title, ours]), Some(plain)) = (device(), two_meshes(), compiled("ms_6_5", WITHOUT_WORDS)) else { return };
-        let _nvidia = as_if(&[]);
-        let depth_word = Data { words: vec![[1, 1, 0, 3]], ..Data::of(MESH) }.written();
-        // (The plain form binds what the usual one does, so it is nothing to run in the place of ours; the driver would take it.)
-        let forms = [(GRASS, 4, USUAL, depth_word, title.clone()), (GRASS, 4, OWN, Data::of(MESH).written(), ours.clone()), (GRASS, 4, PLAIN, Vec::new(), plain)];
-        let pack = Arc::new(pack("form", &forms));
-        let at = emptied("form");
-        // In play: what draws goes on with the usual one and its plan, and whoever asks from now on gets that at once.
-        let words: Arc<[u8]> = {
-            let part = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, value: u32| [kind.0 as u32, 4, value].map(u32::to_le_bytes).concat();
-            let depth = part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT_D32_FLOAT.0 as u32);
-            let topology = part(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 as u32);
-            [&[1, 7][..], &GRASS.to_le_bytes(), &[1], &depth, &topology].concat().into()
-        };
-        let of = created::pipeline(&words).expect("a description");
-        let drawn = Drawn::new(keeping(&device, &pack, &at), Box::new(move |_| Some(words.clone())), Duration::from_secs(20));
-        let program = drawn.of(1).expect("described");
-        let shared = &drawn.pipelines.shared;
-        let made = drawn.pipelines.get(&of, false);
-        let recipe = made.recipe.as_ref().expect("a recipe");
-        assert!(recipe.is_ours() && *recipe.programs.first.code == *ours);
-        shared.make_one(&made);
-        assert!(made.failed().is_some_and(|why| why.contains("refuses it")), "{:?}", made.failed());
-        let usual = made.instead().expect("the usual one in its place");
-        assert!(usual.state().is_some() && usual.instead().is_none(), "{:?}", usual.failed());
-        assert!(*usual.recipe.as_ref().unwrap().programs.first.code == *title && !Arc::ptr_eq(&made.plan, &usual.plan));
-        assert!(Arc::ptr_eq(usual, &drawn.pipelines.get(&of, false)) && Arc::ptr_eq(usual, drawn.ready(&program, false).expect("it draws")));
-        let on_the_list = format!("for good: mesh {GRASS:016x}, in the form for NVIDIA's cards");
-        assert_eq!(listed(&at), [on_the_list.clone()]);
-        // The next start knows of it, and does not ask for ours any more. (The one before lets go of the files first, as when the game ends.)
-        drop((program, made, drawn));
-        let next = keeping(&device, &pack, &at);
-        let recipe = next.shared.recipe(&of, false).unwrap().1;
-        assert!(!recipe.is_ours() && recipe.of.is_none() && *recipe.programs.first.code == *title);
-        assert!(next.missing(&of, false).unwrap().0 != Missing::Never);
-        drop(next);
-        let _ = std::fs::remove_dir_all(&at);
-        // Before play: both names are told, and only one place is taken by the two.
-        let at = emptied("form-before");
-        let pipelines = keeping(&device, &pack, &at);
-        // SAFETY: atomics, for which noughts will do.
-        let hand: Box<InHand> = unsafe { Box::new(std::mem::zeroed()) };
-        let (mut names, mut place) = (Vec::new(), None);
-        let kept = pipelines.keep_told(&of, false, &mut |name, of| {
-            names.push(name);
-            place = hand.goes_on(place, name, of);
-        });
-        assert!(kept == Ok(true) && names.len() == 2 && names[0] != names[1], "{kept:?} {names:?}");
-        hand.ends(place.expect("a place"));
-        assert!(hand.left(&mut |_, _| ()).is_empty(), "nothing is left in hand");
-        assert_eq!((listed(&at), pipelines.keep(&of, false)), (vec![on_the_list], Ok(false)));
-        drop(pipelines);
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    /// The usual one runs on every card, and may have been refused for something that is not there the next time.
-    #[test]
-    fn a_usual_program_that_is_refused_behind_ours_does_not_stay_out() {
-        use super::super::nvidia::tests::{GRASS, as_if};
-        let (Some(device), Some([title, ours])) = (device(), two_meshes()) else { return };
-        let pixels = [1, 2].map(|n| compiled("ps_6_0", &format!("float4 main() : SV_Target {{ return {n}; }}")));
-        let [Some(pixel), Some(other_pixel)] = pixels else { return };
-        // (Both leave out the words their code reads.)
-        let without = || Data::of(MESH).written();
-        let beside = vec![(GRASS, 4, USUAL, without(), title.clone()), (GRASS, 4, OWN, without(), ours.clone())];
-        let pair = vec![
-            (1, 4, USUAL, without(), title),
-            (1, 4, PACKED, vec![1; 8], ours),
-            (2, 2, USUAL, Data::of(PIXEL).written(), pixel),
-            (2, 2, PACKED, vec![1; 8], other_pixel),
-        ];
-        let target = Graphics { targets: drawing_to(&[DXGI_FORMAT_R8G8B8A8_UNORM]), ..depth_alone() };
-        let _nvidia = as_if(&[("XIAOHU_NATIVE_PAIR_PACK", "1")]);
-        for (name, programs, of) in [("beside", beside, meshed(GRASS, None, depth_alone())), ("pair", pair, meshed(1, Some(2), target))] {
-            let pack = Arc::new(pack(name, &programs));
-            let at = emptied(name);
-            let pipelines = keeping(&device, &pack, &at);
-            let recipe = pipelines.shared.recipe(&of, false).unwrap().1;
-            let ours = recipe.code(&pack, None).unwrap().2;
-            assert!(recipe.is_at_ours(&pack, pipelines.broken()), "{name}");
-            // Before play, twice: it is an error each time and not something that is there.
-            for _ in 0..2 {
-                assert!(pipelines.keep(&of, false).unwrap_err().contains("refuses it"), "{name}");
-            }
-            let usual = recipe.code(&pack, pipelines.broken()).unwrap().2;
-            let broken = pipelines.broken().unwrap();
-            assert!(usual != ours && broken.has(ours) && !broken.has(usual) && !recipe.is_at_ours(&pack, Some(broken)), "{name}");
-            assert_eq!(listed(&at).len(), 1, "{name}");
-            assert!(listed(&at)[0].ends_with(", in the form for NVIDIA's cards"), "{name}");
-            drop(pipelines);
-            // In play the same, and it is not tried a third time.
-            for at in [at.clone(), emptied(&format!("{name}-play"))] {
-                let pipelines = keeping(&device, &pack, &at);
-                let made = pipelines.get(&of, false);
-                pipelines.shared.make_one(&made);
-                assert!(made.failed().is_some() && made.instead().is_none() && !pipelines.broken().unwrap().has(usual), "{name}");
-                assert_eq!((listed(&at).len(), pipelines.stats().failed), (1, 1), "{name}");
-                drop(pipelines);
-                let _ = std::fs::remove_dir_all(&at);
-            }
-        }
-    }
-
-    /// The name of a pipeline is that of the whole program still, and the next start makes the pack anew.
-    #[test]
-    fn a_program_that_came_to_harm_on_the_disk_does_not_go_on_the_list() {
-        use super::super::nvidia::tests::{GRASS, as_if};
-        let (Some(device), Some([title, ours])) = (device(), two_meshes()) else { return };
-        let _nvidia = as_if(&[]);
-        let depth_word = || Data { words: vec![[1, 1, 0, 3]], ..Data::of(MESH) }.written();
-        let whole = super::super::pack::tests::written(&[(GRASS, 4, USUAL, depth_word(), title.clone()), (GRASS, 4, OWN, depth_word(), ours.clone())]);
-        let at = emptied("harm");
-        let opened = |name: &str, change: &dyn Fn(&mut Vec<u8>)| {
-            let (file, mut bytes) = (at.join(name), whole.clone());
-            change(&mut bytes);
-            std::fs::write(&file, bytes).unwrap();
-            Arc::new(Pack::open(&file).unwrap())
-        };
-        // (The first letter of the container's tag. The sum behind it, which the name is made of, is as it was.)
-        let first = whole.len() - ours.len();
-        let [harmed, good] = [opened("harmed.pack", &|bytes| bytes[first] ^= 1), opened("good.pack", &|_| {})];
-        let of = meshed(GRASS, None, depth_alone());
-        // Before play, and in play, where the usual one runs until then.
-        let pipelines = keeping(&device, &harmed, &at);
-        assert!(pipelines.keep(&of, false).unwrap_err().contains("refuses it"));
-        assert!(at.join("harmed.pack.damaged").exists() && listed(&at).is_empty());
-        let made = pipelines.get(&of, false);
-        pipelines.shared.make_one(&made);
-        let usual = made.instead().expect("the usual one in its place");
-        assert!(usual.state().is_some() && *usual.recipe.as_ref().unwrap().programs.first.code == *title);
-        assert!(listed(&at).is_empty());
-        let name = made.recipe.as_ref().unwrap().code(&harmed, None).unwrap().2;
-        drop((made, pipelines));
-        // Made anew it has the same name, and runs.
-        let pipelines = keeping(&device, &good, &at);
-        assert_eq!(pipelines.missing(&of, false).unwrap(), (Missing::Whole, name));
-        assert!(pipelines.shared.recipe(&of, false).unwrap().1.is_ours() && pipelines.keep(&of, false) == Ok(true));
-        drop((pipelines, good, harmed));
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
     #[test]
     fn no_draw_waits_for_what_the_driver_is_never_done_with() {
         let (Some(device), Some(pack)) = (device(), small_pack("stuck")) else { return };
@@ -2714,7 +2199,7 @@ pub(crate) mod tests {
         let long = STUCK.as_millis() as u64 + 1000;
         made.since.store(clock() - long, Ordering::Release);
         assert_eq!(made.stuck().as_deref(), Some("vertex 0000000000000002"));
-        made.finish(Err("at last".into()), false);
+        made.finish(Err("at last".into()));
         assert!(made.stuck().is_none() && made.failed().is_some());
     }
 
@@ -3022,7 +2507,7 @@ pub(crate) mod tests {
                     let recipe = made.recipe.as_ref().unwrap();
                     let (Pixel::Of(pixel), first) = (&recipe.programs.pixel, &recipe.programs.first) else { panic!() };
                     let ours = values::misfit(&values::handed_on(&first.code).unwrap(), &values::taken(&pixel.code).unwrap(), is_mesh);
-                    made.finish(recipe.make_of(&idle.shared.device, &first.code, Some(&pixel.code), None), false);
+                    made.finish(recipe.make_of(&idle.shared.device, &first.code, Some(&pixel.code), None));
                     let it = format!("{takes}, behind {}: we say {ours:?}, D3D12 {:?}", if is_mesh { "a mesh program" } else { "a vertex program" }, made.failed());
                     assert_eq!((ours.is_none(), made.state().is_some()), (want.is_some(), want.is_some()), "{it}");
                     if let Some(want) = want {

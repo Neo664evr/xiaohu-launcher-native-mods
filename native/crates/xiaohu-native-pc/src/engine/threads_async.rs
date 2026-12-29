@@ -27,7 +27,7 @@
 //! A state record is longer then, and whoever looks for what lies behind its rows asks [`row_bytes`].
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use xiaohu_native_game::subrender_async::{AsyncSlots, ByContext, async_slots};
 
@@ -53,7 +53,7 @@ enum Why {
     /// Nobody has measured it in this engine ([`BY_ITSELF`]).
     Unmeasured,
     Wine,
-    /// The card was lost in the last run (one thing less to look for), or in an earlier one of this version while it was on.
+    /// The card was lost in the last run: one thing less to look for.
     Lost,
 }
 
@@ -83,8 +83,7 @@ pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| {
         let said = std::env::var(SWITCH).ok();
-        let lost = crate::render::lost_lately() || crate::settings::was_lost_beside_draws();
-        let why = decide(said.as_deref(), SECOND_QUEUE.turns(), BY_ITSELF, crate::render::first_card(), crate::panels::on_wine(), lost);
+        let why = decide(said.as_deref(), SECOND_QUEUE.turns(), BY_ITSELF, crate::render::first_card(), crate::panels::on_wine(), crate::render::lost_lately());
         tracing::info!("recording threads: the title's compute on a queue of its own: {} ({why:?}; {SWITCH})", if why.on() { "wanted" } else { "no" });
         why.on()
     })
@@ -308,41 +307,21 @@ xiaohu_native_async_index_take:
     push r9
     push r10
     push r11
-    lea rsp, [rsp - 0x220]
+    lea rsp, [rsp - 0x80]
     and rsp, -16
-    vmovups [rsp + 0x20], ymm0
-    vmovups [rsp + 0x40], ymm1
-    vmovups [rsp + 0x60], ymm2
-    vmovups [rsp + 0x80], ymm3
-    vmovups [rsp + 0xa0], ymm4
-    vmovups [rsp + 0xc0], ymm5
-    vmovups [rsp + 0xe0], ymm6
-    vmovups [rsp + 0x100], ymm7
-    vmovups [rsp + 0x120], ymm8
-    vmovups [rsp + 0x140], ymm9
-    vmovups [rsp + 0x160], ymm10
-    vmovups [rsp + 0x180], ymm11
-    vmovups [rsp + 0x1a0], ymm12
-    vmovups [rsp + 0x1c0], ymm13
-    vmovups [rsp + 0x1e0], ymm14
-    vmovups [rsp + 0x200], ymm15
+    movups [rsp + 0x20], xmm0
+    movups [rsp + 0x30], xmm1
+    movups [rsp + 0x40], xmm2
+    movups [rsp + 0x50], xmm3
+    movups [rsp + 0x60], xmm4
+    movups [rsp + 0x70], xmm5
     call {take}
-    vmovups ymm0, [rsp + 0x20]
-    vmovups ymm1, [rsp + 0x40]
-    vmovups ymm2, [rsp + 0x60]
-    vmovups ymm3, [rsp + 0x80]
-    vmovups ymm4, [rsp + 0xa0]
-    vmovups ymm5, [rsp + 0xc0]
-    vmovups ymm6, [rsp + 0xe0]
-    vmovups ymm7, [rsp + 0x100]
-    vmovups ymm8, [rsp + 0x120]
-    vmovups ymm9, [rsp + 0x140]
-    vmovups ymm10, [rsp + 0x160]
-    vmovups ymm11, [rsp + 0x180]
-    vmovups ymm12, [rsp + 0x1a0]
-    vmovups ymm13, [rsp + 0x1c0]
-    vmovups ymm14, [rsp + 0x1e0]
-    vmovups ymm15, [rsp + 0x200]
+    movups xmm0, [rsp + 0x20]
+    movups xmm1, [rsp + 0x30]
+    movups xmm2, [rsp + 0x40]
+    movups xmm3, [rsp + 0x50]
+    movups xmm4, [rsp + 0x60]
+    movups xmm5, [rsp + 0x70]
     lea rsp, [rbp - 56]
     pop r11
     pop r10
@@ -367,41 +346,21 @@ xiaohu_native_async_index_give:
     push r9
     push r10
     push r11
-    lea rsp, [rsp - 0x220]
+    lea rsp, [rsp - 0x80]
     and rsp, -16
-    vmovups [rsp + 0x20], ymm0
-    vmovups [rsp + 0x40], ymm1
-    vmovups [rsp + 0x60], ymm2
-    vmovups [rsp + 0x80], ymm3
-    vmovups [rsp + 0xa0], ymm4
-    vmovups [rsp + 0xc0], ymm5
-    vmovups [rsp + 0xe0], ymm6
-    vmovups [rsp + 0x100], ymm7
-    vmovups [rsp + 0x120], ymm8
-    vmovups [rsp + 0x140], ymm9
-    vmovups [rsp + 0x160], ymm10
-    vmovups [rsp + 0x180], ymm11
-    vmovups [rsp + 0x1a0], ymm12
-    vmovups [rsp + 0x1c0], ymm13
-    vmovups [rsp + 0x1e0], ymm14
-    vmovups [rsp + 0x200], ymm15
+    movups [rsp + 0x20], xmm0
+    movups [rsp + 0x30], xmm1
+    movups [rsp + 0x40], xmm2
+    movups [rsp + 0x50], xmm3
+    movups [rsp + 0x60], xmm4
+    movups [rsp + 0x70], xmm5
     call {give}
-    vmovups ymm0, [rsp + 0x20]
-    vmovups ymm1, [rsp + 0x40]
-    vmovups ymm2, [rsp + 0x60]
-    vmovups ymm3, [rsp + 0x80]
-    vmovups ymm4, [rsp + 0xa0]
-    vmovups ymm5, [rsp + 0xc0]
-    vmovups ymm6, [rsp + 0xe0]
-    vmovups ymm7, [rsp + 0x100]
-    vmovups ymm8, [rsp + 0x120]
-    vmovups ymm9, [rsp + 0x140]
-    vmovups ymm10, [rsp + 0x160]
-    vmovups ymm11, [rsp + 0x180]
-    vmovups ymm12, [rsp + 0x1a0]
-    vmovups ymm13, [rsp + 0x1c0]
-    vmovups ymm14, [rsp + 0x1e0]
-    vmovups ymm15, [rsp + 0x200]
+    movups xmm0, [rsp + 0x20]
+    movups xmm1, [rsp + 0x30]
+    movups xmm2, [rsp + 0x40]
+    movups xmm3, [rsp + 0x50]
+    movups xmm4, [rsp + 0x60]
+    movups xmm5, [rsp + 0x70]
     lea rsp, [rbp - 56]
     pop r11
     pop r10
@@ -595,8 +554,7 @@ pub(super) fn keep(base: usize) -> Result<(), String> {
             step("a compute id's test", site.rva, xiaohu_native_loader::patch(base + site.rva, site.old, &[0x8D, 0x48, 0xF2, 0x83, 0xF9, 0xF6]))?;
         }
     }
-    // (In every run: [`stops`] works by it too.)
-    {
+    if SECOND_QUEUE.turns() {
         // (All of it is compared, and the jump goes over its first four instructions: it is as long as it may be replaced.)
         // SAFETY: as above, a place in the mapped image. A refusal changes nothing: then it is on all the time.
         let made = unsafe {
@@ -604,11 +562,7 @@ pub(super) fn keep(base: usize) -> Result<(), String> {
             if same { xiaohu_native_loader::replace(base + TAKES_OVER, &TAKES_OVER_CODE[..17], taken_over as *const () as usize).map_err(|e| e.to_string()) } else { Err("other code".into()) }
         };
         match made {
-            Ok(()) => SECOND_QUEUE.is_there(match (SECOND_QUEUE.turns(), without()) {
-                (true, _) => "the title's compute on queues of its own takes turns",
-                (_, Some(_)) => "some passes of the title's stay beside its draws",
-                _ => "the title's compute is on queues of its own as long as nothing goes wrong there",
-            }),
+            Ok(()) => SECOND_QUEUE.is_there("the title's compute on queues of its own takes turns"),
             Err(e) => SECOND_QUEUE.is_not(&format!("the passes of a frame at title+{TAKES_OVER:#x} not taken over: {e}; it is on all the time")),
         }
     }
@@ -646,17 +600,6 @@ const THERE: usize = 0xA94_3959;
 /// The passes that may go there while the part is held off.
 static HELD_BACK: AtomicU32 = AtomicU32::new(0);
 
-/// None goes there any more in this run ([`stops`]).
-static STOPPED: AtomicBool = AtomicBool::new(false);
-
-/// Something went wrong that would leave a pass out in every frame: from the next frame on all of them are on the graphics queue, for the rest of the run.
-/// (`why` is said once. Without queues of its own there is nothing to stop.)
-pub(crate) fn stops(why: &str) {
-    if kept() && !STOPPED.swap(true, Ordering::Relaxed) {
-        tracing::warn!("async compute: {why}: from here on the title's compute runs on the graphics queue ({SWITCH}=0: from the start)");
-    }
-}
-
 /// In place of that function, where this takes turns. The turn is made behind the taking over: the frame that is recorded next goes as it was prepared, and
 /// the one that is prepared from here on, and recorded behind the next call, goes the other way whole.
 extern "system" fn taken_over() {
@@ -666,67 +609,8 @@ extern "system" fn taken_over() {
         let (allowed, go) = ((live.base + ALLOWED) as *mut u32, (live.base + GO) as *mut u32);
         let now = allowed.read();
         go.write(if ((live.base + THERE) as *const u8).read() != 0 { now } else { 0 });
-        let next = allowed_next(now, &HELD_BACK, SECOND_QUEUE.works() && !STOPPED.load(Ordering::Relaxed));
-        // (What stays back is held back too: it may go again when its turn is over.)
-        allowed.write(match without() {
-            Some(w) if next != 0 => {
-                let back = w.now(FRAMES.fetch_add(1, Ordering::Relaxed), next);
-                HELD_BACK.fetch_or(next & back, Ordering::Relaxed);
-                next & !back
-            }
-            _ => next,
-        });
+        allowed.write(allowed_next(now, &HELD_BACK, SECOND_QUEUE.works()));
     }
-}
-
-/// Frames recorded with some passes kept back.
-static FRAMES: AtomicU32 = AtomicU32::new(0);
-
-/// Passes that stay on the graphics queue, for finding the one a fault comes from: `XIAOHU_NATIVE_SECOND_QUEUE_WITHOUT=<bits>[,<bits>...][:<frames>]`, in
-/// numbers to the base of sixteen, as [`ALLOWED`] has them. Several take turns of so many frames (600), and the log says when which begins: a picture of
-/// each turn, and one run tells which pass it is. `each[:<frames>]`: first none of them, then all, then each there is alone.
-#[derive(Debug, PartialEq)]
-struct Without {
-    bits: Vec<u32>,
-    frames: u32,
-}
-
-impl Without {
-    fn of(text: &str) -> Option<Without> {
-        let (bits, frames) = text.trim().split_once(':').map_or((text.trim(), Some(600)), |(bits, frames)| (bits, frames.trim().parse().ok()));
-        if bits.trim() == "each" {
-            return frames.filter(|&frames| frames > 0).map(|frames| Without { bits: Vec::new(), frames });
-        }
-        let bits = bits.split(',').map(|b| u32::from_str_radix(b.trim().trim_start_matches("0x"), 16).ok()).collect::<Option<Vec<_>>>()?;
-        frames.filter(|&frames| frames > 0).map(|frames| Without { bits, frames })
-    }
-
-    /// What stays back in frame `n`, of the passes `all`.
-    fn now(&self, n: u32, all: u32) -> u32 {
-        let turn = n / self.frames;
-        let bits = if !self.bits.is_empty() {
-            self.bits[turn as usize % self.bits.len()]
-        } else {
-            match turn % (2 + all.count_ones()) {
-                0 => 0,
-                1 => all,
-                // (The lowest that is left without those before it.)
-                alone => {
-                    let left = (2..alone).fold(all, |left, _| left & left.wrapping_sub(1));
-                    left & left.wrapping_neg()
-                }
-            }
-        };
-        if n.is_multiple_of(self.frames) && (n == 0 || self.bits.len() != 1) {
-            tracing::info!("async compute: from frame {n} of these on the passes {bits:#x} of {all:#x} stay beside the draws");
-        }
-        bits
-    }
-}
-
-fn without() -> Option<&'static Without> {
-    static WITHOUT: OnceLock<Option<Without>> = OnceLock::new();
-    WITHOUT.get_or_init(|| std::env::var("XIAOHU_NATIVE_SECOND_QUEUE_WITHOUT").ok().and_then(|text| Without::of(&text))).as_ref()
 }
 
 /// What may go there next, of what may now and what was held back.
@@ -800,7 +684,6 @@ fn watch() {
                 tracing::info!("{line}");
             } else {
                 tracing::warn!("{line}");
-                stops("its tables are not as they should be");
             }
         }
     });
@@ -812,33 +695,6 @@ fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Without queues of its own nothing is stopped; stopped, no pass goes there, and none that the title allows meanwhile.
-    #[test]
-    fn after_a_fault_no_pass_goes_there() {
-        stops("a test");
-        assert!(!kept() && !STOPPED.load(Ordering::Relaxed));
-        let held = AtomicU32::new(0);
-        assert_eq!([0xDE4F, 0, 0x20, 0xDE4F].map(|now| allowed_next(now, &held, false)), [0; 4]);
-        // With nothing wrong the title's own word stays as it is.
-        let held = AtomicU32::new(0);
-        assert_eq!([0xDE4F, 0, 0x20].map(|now| allowed_next(now, &held, true)), [0xDE4F, 0, 0x20]);
-    }
-
-    #[test]
-    fn passes_that_stay_take_turns() {
-        assert_eq!(Without::of("0x20, 40,FF00:300"), Some(Without { bits: vec![0x20, 0x40, 0xff00], frames: 300 }));
-        assert_eq!(Without::of("76b8fe4"), Some(Without { bits: vec![0x76b_8fe4], frames: 600 }));
-        assert_eq!(["", "x", "1:0", "1:", "1,,2"].map(Without::of), [None, None, None, None, None]);
-        let two = Without::of("1,2:10").unwrap();
-        assert_eq!([0, 9, 10, 19, 20].map(|n| two.now(n, 7)), [1, 1, 2, 2, 1]);
-        let each = Without::of(" each:10").unwrap();
-        assert_eq!([0, 10, 20, 30, 40, 50].map(|n| each.now(n, 0b101_0010)), [0, 0b101_0010, 0b10, 0b1_0000, 0b100_0000, 0]);
-        // What stayed back may go again.
-        let back = AtomicU32::new(0);
-        back.fetch_or(0b110 & 0b10, Ordering::Relaxed);
-        assert_eq!(allowed_next(0b100, &back, true), 0b110);
-    }
 
     /// On where somebody asks for it or it takes turns; by itself, once it may be, on the cards it was measured for alone.
     #[test]

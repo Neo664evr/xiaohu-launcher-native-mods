@@ -330,8 +330,6 @@ pub(crate) mod rva {
     /// is free next.
     pub(in crate::render) const OBJECTS_NUMBER: usize = 0x75D_F1C8;
     pub(in crate::render) const OBJECTS: [usize; 2] = [0x75D_F220, 0x75D_F240];
-    /// The bytes of a page of the frames' memory. (There are as many pages as allocators of a kind.)
-    pub(in crate::render) const PAGE_BYTES: usize = 0x75D_F1CC;
     pub(super) const QUERY_BEGINS: usize = 0x4F5_50C0;
     pub(super) const QUERY_ENDS: usize = 0x55A_CD50;
     pub(super) const QUERY_ENDED: usize = 0x4F3_DB50;

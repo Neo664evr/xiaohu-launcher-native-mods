@@ -25,7 +25,7 @@ const EACH: u64 = 512 << 10;
 /// the list have 2,543 of those, so 17 would have been made for nothing. All of these runs were in the city.)
 const LEAST: [(u64, usize); 4] = [(8 << 30, 3072), (6 << 30, 2560), (4 << 30, 1024), (0, 256)];
 
-pub(super) fn all() -> &'static [Wanted] {
+fn all() -> &'static [Wanted] {
     static ALL: OnceLock<Vec<Wanted>> = OnceLock::new();
     ALL.get_or_init(|| if crate::system::ram::on("XIAOHU_NATIVE_USUAL_LIST") { ahead::of_file(LIST) } else { Vec::new() })
 }

@@ -11,10 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use super::lead_depth;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 
 /// The lead goes to where a frame's lists are there this much before the card wants them (milliseconds), and so many times what that varies by; by this
 /// part of what is missing with each frame, and never farther than so much. (While pictures of ours are made `XIAOHU_NATIVE_LEAD_EARLY` says another
@@ -33,9 +31,6 @@ const LIMIT: f64 = 1.75;
 const LIMIT_GENERATED: f64 = 2.5;
 /// The lead gives way to that slowly, by this part of what is too much on average: one long frame is no reason for the next ones to begin late.
 const GIVES: f64 = 0.01;
-// (It also grows by no more than this part of the room there is, but gives back up to [`STEP`] of what a frame had too much. So where lists come unevenly it
-// is too short most of the time, and the card stands. `XIAOHU_NATIVE_LEAD_GROWS=1` has it grow by [`STEP`] too while pictures of ours are made: the card
-// stands less, and what the player does is seen later. Off until a run has shown both.)
 /// When the card will be through with a frame is reckoned from those before it, and put right by this part of what it was wrong by. Whole, one long frame
 /// came back as a late tick and as another long frame three frames on, again and again.
 const PUT_RIGHT: f64 = 0.25;
@@ -63,8 +58,6 @@ struct Batch {
 /// Times in milliseconds.
 struct Lead {
     batches: VecDeque<Batch>,
-    /// When the last batch the card is through with was given to it.
-    sent: Option<Instant>,
     /// When the card was through with the last batch, and what it worked and stood since the last frame's end.
     done: Option<Instant>,
     worked: f64,
@@ -90,8 +83,6 @@ struct Lead {
     /// How long a frame may take: [`LIMIT`], or [`LIMIT_GENERATED`]; and how early its lists are to be there ([`EARLY`]).
     limit: f64,
     wanted: f64,
-    /// By what part of the room it grows ([`grows`]).
-    grows: f64,
     /// The frames on their way.
     frames: VecDeque<Frame>,
     /// When the thread that draws was through with the last one.
@@ -109,10 +100,8 @@ struct Frame {
 impl Frame {
     /// How much later it could have begun and been as soon on the screen, if its lists were `early` before the card wanted them (milliseconds): what it
     /// waited for the thread that draws comes on top, and where that is the slowest of all the card stands whatever a tick does.
-    /// `dry`: a card that stood counts even so. (That thread is seldom the slowest of all: one long frame has the next one wait, and with ticks that all began
-    /// sooner it would have been through sooner. `XIAOHU_NATIVE_LEAD_GROWS=1`.)
-    fn spare(&self, early: f64, dry: bool) -> f64 {
-        if self.waited > AT_ONCE && !(dry && early < 0.0) { self.waited + early.max(0.0) } else { early }
+    fn spare(&self, early: f64) -> f64 {
+        if self.waited > AT_ONCE { self.waited + early.max(0.0) } else { early }
     }
 }
 
@@ -160,16 +149,9 @@ fn ms(d: Duration) -> f64 {
 
 /// The lead would grow by `step` for the card to have its lists always. It does only as far as frames take less than they may (`room`, below nought: they
 /// take longer), but is not made shorter than what the driver's own sleep has too: that the first lists are there as the card is through with the frame
-/// before (`least` from the lead as it is). `grows`: by this part of the room at the most.
-fn limited(step: f64, room: f64, least: f64, grows: f64) -> f64 {
-    step.min(if room > 0.0 { grows * room } else { GIVES * room.max(least.min(0.0)) })
-}
-
-/// By what part of the room the lead grows now.
-fn grows() -> f64 {
-    static FAST: OnceLock<bool> = OnceLock::new();
-    let fast = super::reflex::ours_generates() && *FAST.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_LEAD_GROWS"));
-    if fast { STEP } else { GIVES }
+/// before (`least` from the lead as it is).
+fn limited(step: f64, room: f64, least: f64) -> f64 {
+    step.min(GIVES * room.max(least.min(0.0)))
 }
 
 /// When the card was through with a frame, that it was at `now` and with the one before at `before`; a pause ([`PAUSE`]) is not put right in steps.
@@ -188,7 +170,6 @@ impl Lead {
     const fn new(lead: f64) -> Lead {
         Lead {
             batches: VecDeque::new(),
-            sent: None,
             done: None,
             worked: 0.0,
             stood: 0.0,
@@ -204,7 +185,6 @@ impl Lead {
             spread: 0.0,
             limit: LIMIT,
             wanted: EARLY,
-            grows: GIVES,
             frames: VecDeque::new(),
             ended: None,
         }
@@ -224,7 +204,7 @@ impl Lead {
             self.early = self.early.min(ms(before.saturating_duration_since(b.sent)) - ms(b.sent.saturating_duration_since(before)));
             self.stood += ms(b.sent.saturating_duration_since(before));
             self.worked += ms(now.saturating_duration_since(before.max(b.sent)));
-            (self.sent, self.done) = (Some(b.sent), Some(now));
+            self.done = Some(now);
             if let Some(frame) = b.ends {
                 self.frame(frame, now);
             }
@@ -235,11 +215,7 @@ impl Lead {
     /// before their end were there in time. (What it stood before they came is no matter of a lead: the next frame's lists come behind them in any case.)
     /// How long it worked on them.
     fn pictures(&mut self, sent: Instant, now: Instant) -> f64 {
-        // (Another thread tells of the batches. Lists behind them were heard of first: then it is too late to tell. Lists before them were not yet: it is too
-        // early, and the card worked on those as well.)
-        if self.sent.is_some_and(|last| last > sent) || self.batches.front().is_some_and(|b| b.sent <= sent) {
-            return 0.0;
-        }
+        // (Lists behind them were heard of first: then it is too late to tell.)
         let Some(before) = self.done.filter(|&before| before < now) else { return 0.0 };
         let worked = ms(now.saturating_duration_since(before.max(sent)));
         self.stood += ms(sent.saturating_duration_since(before));
@@ -266,7 +242,7 @@ impl Lead {
         // (Those of frames that never came.)
         while self.frames.pop_front_if(|f| f.n < frame).is_some() {}
         if let Some(f) = self.frames.pop_front_if(|f| f.n == frame) {
-            early = f.spare(early, self.grows > GIVES);
+            early = f.spare(early);
             let took = now.saturating_duration_since(f.began);
             self.took = if self.took == 0.0 { ms(took).min(FARTHEST) } else { self.took + (ms(took).min(FARTHEST) - self.took) * 0.1 };
             if let Some(first) = first {
@@ -284,7 +260,7 @@ impl Lead {
         self.usual += (early - self.usual) * 0.1;
         let wrong = self.wanted + SPREADS * self.spread - early;
         let wished = STEP * wrong.clamp(-self.work, self.work);
-        let step = limited(wished, self.limit * self.each - self.took, self.ready - self.lead, self.grows);
+        let step = limited(wished, self.limit * self.each - self.took, self.ready - self.lead);
         if wished > 0.0 && step <= 0.0 {
             COUNTS[6].fetch_add(1, Relaxed);
         }
@@ -316,19 +292,13 @@ impl Lead {
 
 /// Lists go to the graphics queue whose end will be its signal `n`.
 pub(super) fn sent(n: u64) {
-    if lead_depth::on() {
-        return lead_depth::sent(n);
-    }
     lead().sent(n, Instant::now());
 }
 
 /// The card is through with signal `n` of the graphics queue.
 pub(super) fn done(n: u64) {
-    if lead_depth::on() {
-        return lead_depth::done(n);
-    }
     let mut l = lead();
-    (l.limit, l.wanted, l.grows) = (limit(), wanted(), grows());
+    (l.limit, l.wanted) = (limit(), wanted());
     l.done(n, Instant::now());
 }
 
@@ -341,13 +311,7 @@ fn counts_pictures() -> bool {
 
 /// The list that makes pictures of ours went to the graphics queue, with signal `n` on `fence` behind it.
 pub(super) fn pictures(fence: &ID3D12Fence, n: u64) {
-    if !super::reflex::ours() || super::hold::on() {
-        return;
-    }
-    if lead_depth::on() {
-        return lead_depth::pictures(fence, n);
-    }
-    if !counts_pictures() {
+    if !counts_pictures() || !super::reflex::ours() || super::hold::on() {
         return;
     }
     static MADE: OnceLock<Option<mpsc::Sender<(ID3D12Fence, u64, Instant)>>> = OnceLock::new();
@@ -363,8 +327,6 @@ pub(super) fn pictures(fence: &ID3D12Fence, n: u64) {
 
 /// Waits for the card, one list after the other.
 fn watches(made: &mpsc::Receiver<(ID3D12Fence, u64, Instant)>) {
-    // SAFETY: this thread's own priority: that of the one that tells of the batches.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     while let Ok((fence, n, sent)) = made.recv() {
         // SAFETY: a live fence. (Without an event the call itself waits; a card that is gone lets it go.)
         let done = unsafe {
@@ -382,30 +344,21 @@ fn watches(made: &mpsc::Receiver<(ID3D12Fence, u64, Instant)>) {
 
 /// Frame `frame` was given to the card whole.
 pub(super) fn whole(frame: u64) {
-    if lead_depth::on() {
-        return lead_depth::whole(frame);
-    }
     if frame == 0 {
         return;
     }
     let mut l = lead();
-    (l.limit, l.wanted, l.grows) = (limit(), wanted(), grows());
+    (l.limit, l.wanted) = (limit(), wanted());
     l.whole(frame);
 }
 
 /// The mode was switched on or off: what is known is of another time.
 pub(super) fn anew() {
-    if lead_depth::on() {
-        return lead_depth::anew();
-    }
     *lead() = Lead::new(8.0);
 }
 
 /// The tick of `frame` begins now.
 pub(super) fn begins(frame: u64) {
-    if lead_depth::on() {
-        return lead_depth::begins(frame);
-    }
     let mut l = lead();
     l.frames.push_back(Frame { n: frame, began: Instant::now(), built: None, waited: 0.0 });
     while l.frames.len() > 16 {
@@ -415,9 +368,6 @@ pub(super) fn begins(frame: u64) {
 
 /// `frame` is built.
 pub(super) fn built(frame: u64) {
-    if lead_depth::on() {
-        return lead_depth::built(frame);
-    }
     if let Some(f) = lead().frames.iter_mut().find(|f| f.n == frame) {
         f.built = Some(Instant::now());
     }
@@ -425,9 +375,6 @@ pub(super) fn built(frame: u64) {
 
 /// The thread that draws begins with `frame`. (From when it was built until now is no measure of its wait: some of that time goes by for every frame.)
 pub(super) fn drawn(frame: u64) {
-    if lead_depth::on() {
-        return lead_depth::drawn(frame);
-    }
     let mut l = lead();
     let ended = l.ended;
     if let Some(f) = l.frames.iter_mut().find(|f| f.n == frame) {
@@ -437,17 +384,11 @@ pub(super) fn drawn(frame: u64) {
 
 /// The thread that draws is through with a frame.
 pub(super) fn ended() {
-    if lead_depth::on() {
-        return lead_depth::ended();
-    }
     lead().ended = Some(Instant::now());
 }
 
 /// Before the tick of `frame`: sleeps until it may begin.
 pub(super) fn waits(frame: u64) {
-    if lead_depth::on() {
-        return lead_depth::waits(frame);
-    }
     let began = Instant::now();
     loop {
         let now = Instant::now();
@@ -463,9 +404,6 @@ pub(super) fn waits(frame: u64) {
 
 /// What was counted since the last line; none if there was nothing, or the wait is not ours.
 pub(super) fn line() -> Option<String> {
-    if lead_depth::on() {
-        return lead_depth::line().filter(|_| super::reflex::ours() && !super::hold::on());
-    }
     let [frames, worked, stood, waited, leads, late, held, ours] = COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
     let each = |us: u64| us as f64 / 1000.0 / frames.max(1) as f64;
     (frames > 0 && super::reflex::ours() && !super::hold::on()).then(|| {
@@ -500,36 +438,13 @@ mod tests {
     #[test]
     fn frames_that_take_too_long_shorten_the_lead_down_to_what_the_driver_has() {
         // Room enough, and less than the card would like.
-        assert_eq!(limited(0.5, 60.0, -20.0, GIVES), 0.5);
-        assert_eq!(limited(0.5, 10.0, -20.0, GIVES), GIVES * 10.0);
-        assert_eq!(limited(-0.5, 10.0, -20.0, GIVES), -0.5);
+        assert_eq!(limited(0.5, 60.0, -20.0), 0.5);
+        assert_eq!(limited(0.5, 10.0, -20.0), GIVES * 10.0);
+        assert_eq!(limited(-0.5, 10.0, -20.0), -0.5);
         // Too long: shorter, but no shorter than the driver's.
-        assert_eq!(limited(0.5, -10.0, -20.0, GIVES), GIVES * -10.0);
-        assert_eq!(limited(0.5, -40.0, -5.0, GIVES), GIVES * -5.0);
-        assert_eq!(limited(0.5, -40.0, 5.0, GIVES), 0.0);
-    }
-
-    /// Lists that come 4 ms before the card wants them, and in every fourth frame 6 after: the card stands less where the lead grows as fast as it falls.
-    #[test]
-    fn a_lead_that_grows_as_fast_as_it_falls_leaves_the_card_standing_less() {
-        let stands = |grows: f64| {
-            let start = Instant::now();
-            let at = |ms: f64| start + Duration::from_secs_f64(ms / 1000.0);
-            let mut l = Lead { limit: LIMIT_GENERATED, grows, ..Lead::new(4.0) };
-            let (mut free, mut stood) = (100.0, 0.0);
-            for frame in 1..=600u64 {
-                let sent = free - l.lead + if frame % 4 == 0 { 6.0 } else { -4.0 };
-                l.frames.push_back(Frame { n: frame, began: at(free - l.lead - 20.0), built: None, waited: 0.0 });
-                l.sent(frame, at(sent));
-                stood += f64::max(sent - free, 0.0);
-                free = f64::max(free, sent) + 15.0;
-                l.done(frame, at(free));
-                l.whole(frame);
-            }
-            (stood / 600.0, l.lead)
-        };
-        let ((before, short), (now, long)) = (stands(GIVES), stands(STEP));
-        assert!(now < before && long > short, "{now} for {before}, a lead of {long} for {short}");
+        assert_eq!(limited(0.5, -10.0, -20.0), GIVES * -10.0);
+        assert_eq!(limited(0.5, -40.0, -5.0), GIVES * -5.0);
+        assert_eq!(limited(0.5, -40.0, 5.0), 0.0);
     }
 
     /// Frames as in a run with pictures of ours between them: the card works 15 ms on each and stands 2.4 before, and one takes 36 from its tick on.

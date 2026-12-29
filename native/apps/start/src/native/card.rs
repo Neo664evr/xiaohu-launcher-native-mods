@@ -40,14 +40,18 @@ fn first_of(asked: Option<String>, kept: Option<String>) -> Option<String> {
 /// The places of cards with these names and this much memory in the order the native program tries them (`render/card.rs` there, `listed` and
 /// `in_turn`): as Windows has them, but the chosen one first. A PC with two gets its programs for the one it draws with.
 fn in_turn(cards: &[(String, u64)], chosen: Option<&str>) -> Vec<usize> {
-    const ENOUGH: u64 = 2 << 30;
+    in_turn_with(cards, chosen, xiaohu_native_core::cards::enough(), xiaohu_native_core::cards::any())
+}
+
+/// `enough`: [`xiaohu_native_core::cards::enough`]. `any`: every maker's cards stand as Windows has them, so a small one may stand before a real one.
+fn in_turn_with(cards: &[(String, u64)], chosen: Option<&str>, enough: u64, any: bool) -> Vec<usize> {
     let mut all: Vec<usize> = (0..cards.len()).collect();
     let first = |i: &usize| cards[..*i].iter().all(|(name, _)| *name != cards[*i].0);
-    let large: Vec<usize> = all.iter().copied().filter(|i| cards[*i].1 >= ENOUGH && first(i)).collect();
+    let large: Vec<usize> = all.iter().copied().filter(|i| cards[*i].1 >= enough && first(i)).collect();
     let listed = if large.is_empty() { all.iter().copied().filter(first).collect() } else { large };
     let names: Vec<&str> = listed.iter().map(|&i| &*cards[i].0).collect();
     let which = chosen.and_then(|wanted| xiaohu_native_core::classic::card_place(&names, wanted));
-    if let Some(&place) = which.and_then(|n| listed.get(n)) {
+    if let Some(&place) = which.or(any.then_some(0)).and_then(|n| listed.get(n)) {
         all[..=place].rotate_right(1);
     }
     all
@@ -140,8 +144,7 @@ pub(super) fn say_where_it_crashes() {
 /// which it also says with Resizable BAR on (on PCs with Windows 10).
 pub(super) fn without_resizable_bar(card: &str, asked: bool) -> Option<&'static str> {
     card.contains(&format!("{BY_COPIES}{KIND}")).then(|| match (card.contains("NVIDIA"), asked) {
-        (false, _) => "is it on in the BIOS?",
-        _ if xiaohu_native_core::cards::never_has_resizable_bar(card) => "NVIDIA has it for the RTX 30 and later cards only, so there is nothing to change",
+        (false, _) => "is it on in the BIOS? If it is: Windows 11 24H2 or later, or developer mode on an older Windows, and a newer graphics driver let Direct3D use it",
         (_, false) => "is it on in the BIOS? If it is, F1 > Memory > NVAPI CPU-Visible VRAM gets it from NVIDIA's driver",
         (_, true) => "is it on in the BIOS? NVIDIA's driver gives none of it here either: if it is on, only Windows 11 24H2 or later has it for this PC",
     })
@@ -230,7 +233,7 @@ struct Can {
 }
 
 impl Can {
-    fn of(device: &ID3D12Device) -> Can {
+    fn of(device: &ID3D12Device, maker: u32) -> Can {
         /// Noughts where the device does not know the group.
         ///
         /// # Safety
@@ -252,7 +255,7 @@ impl Can {
                 rays: asked(device, D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS5::default()).RaytracingTier.0,
                 barriers: asked(device, D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS12::default()).EnhancedBarriersSupported.as_bool(),
                 in_place: asked(device, D3D12_FEATURE_D3D12_OPTIONS16, D3D12_FEATURE_DATA_D3D12_OPTIONS16::default()).GPUUploadHeapSupported.as_bool()
-                    || crate::host::driver_gives_memory(device),
+                    || maker == OURS && crate::host::driver_gives_memory(device),
             }
         }
     }
@@ -330,7 +333,7 @@ fn find() -> Result<String, String> {
                 println!("{REFUSED}{name} makes no Direct3D 12 device");
                 continue;
             };
-            let can = Can::of(&device);
+            let can = Can::of(&device, said.VendorId);
             let lacks = can.lacks();
             let driver = card.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0) as u64;
             let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
@@ -399,6 +402,19 @@ mod tests {
         assert_eq!(of(&[many], None), [many.0]);
     }
 
+    /// The one in this PC's processor beside its real one: named, it is taken with the switch for it alone.
+    #[test]
+    fn the_small_card_is_taken_with_its_switch_alone() {
+        let two = [("NVIDIA GeForce RTX 4070".to_owned(), 12282 << 20), ("AMD Radeon(TM) Graphics".to_owned(), 485 << 20)];
+        assert_eq!(in_turn_with(&two, Some("Radeon"), 2 << 30, true), [0, 1]);
+        assert_eq!(in_turn_with(&two, Some("Radeon"), 0, true), [1, 0]);
+        assert_eq!(in_turn_with(&two, None, 0, true), [0, 1]);
+        // (A laptop with the small one first, and nobody has chosen.)
+        let laptop = [("AMD Radeon(TM) Graphics".to_owned(), 485 << 20), ("AMD Radeon RX 7700S".to_owned(), 8176 << 20)];
+        assert_eq!([true, false].map(|any| in_turn_with(&laptop, None, 2 << 30, any)), [[1, 0], [0, 1]]);
+        assert!(in_turn_with(&[], None, 2 << 30, true).is_empty());
+    }
+
     #[test]
     fn a_laptops_drivers_are_told_to_take_the_fast_card() {
         assert_eq!((crate::agility::NvOptimusEnablement, crate::agility::AmdPowerXpressRequestHighPerformance), (1, 1));
@@ -434,13 +450,8 @@ mod tests {
         assert!(without_resizable_bar(&of(nvidia, BY_COPIES), false).unwrap().contains("F1 > Memory"));
         assert!(without_resizable_bar(&of(nvidia, BY_COPIES), true).unwrap().contains("Windows 11 24H2"));
         for asked in [false, true] {
-            assert_eq!(without_resizable_bar(&of(amd, BY_COPIES), asked), Some("is it on in the BIOS?"));
+            assert!(without_resizable_bar(&of(amd, BY_COPIES), asked).is_some_and(|said| said.contains("24H2") && !said.contains("NVIDIA")));
             assert_eq!([nvidia, amd].map(|name| without_resizable_bar(&of(name, ""), asked)), [None; 2]);
-        }
-        // A card that cannot have it: nobody is sent to the BIOS.
-        for asked in [false, true] {
-            let said = without_resizable_bar(&of("NVIDIA GeForce RTX 2070", BY_COPIES), asked).unwrap();
-            assert!(!said.contains("BIOS") && !said.contains("F1"), "{said}");
         }
         assert_eq!(kind(&of(amd, BY_COPIES)), "other-32");
     }

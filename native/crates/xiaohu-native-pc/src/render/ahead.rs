@@ -9,24 +9,16 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::hash::Hasher;
 use std::io::{Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
 
 use super::compiled::{NAMELESS, Name, name};
 use super::created;
 use super::desc::Pipeline;
 use super::fast::Sum;
 use super::pipelines::key;
-use crate::system::Patience;
 
 const FILE: &str = "drawn.bin";
-/// Others may read the file, not write it: two who write each at an end of their own would write over each other.
-const SHARE_READ: u32 = 1;
 /// In front of the file. Behind it each pipeline: the length of the engine's description (u32), whether it was drawn with the quad mask
 /// (u32), a sum of the description (u64), and the description ([`created`]). Between them, in the same form, lists of what was drawn with in the
 /// minutes before ([`USED`]).
@@ -53,125 +45,10 @@ pub(super) fn sum(words: &[u8]) -> u64 {
     s.finish()
 }
 
-/// What was met one after the other: where a player comes into a shop, some dozens are drawn with for the first time within a moment, and the next time
-/// again. So a draw that waits for one of them has those beside it made too, all at once instead of one behind the other.
-#[derive(Default)]
-struct Beside {
-    met: Vec<Wanted>,
-    at: HashMap<Name, usize>,
-    /// The turn in which each piece of [`PIECE`] was given out last, nought for never.
-    given: Vec<AtomicU32>,
-}
-
-/// `XIAOHU_NATIVE_PC_RENDER_BESIDE=1` (off): a draw that waits brings those beside it. A thread of its own looks them up. Nobody has measured here whether that is
-/// worth it.
-fn brings_those_beside() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| cfg!(test) || xiaohu_native_core::switch::on("XIAOHU_NATIVE_PC_RENDER_BESIDE"))
-}
-
-/// So many are made together, and as many again if the one that is waited for stands in the second half of its piece.
-const PIECE: usize = 64;
-
-impl Beside {
-    fn of(met: Vec<Wanted>) -> Beside {
-        let at = met.iter().enumerate().map(|(i, (of, quad))| (name_of(of, *quad), i)).collect();
-        let given = (0..met.len().div_ceil(PIECE)).map(|_| AtomicU32::new(0)).collect();
-        Beside { met, at, given }
-    }
-
-    /// Those beside one, without what was given out within the last `lately` turns.
-    fn beside(&self, name: Name, turn: u32, lately: u32) -> impl Iterator<Item = &Wanted> {
-        let at = self.at.get(&name).copied();
-        let pieces = at.map_or(0..0, |at| at / PIECE..(at + PIECE / 2) / PIECE + 1);
-        let fresh = move |piece: &usize| {
-            let turn = turn.max(1);
-            self.given.get(*piece).is_some_and(|given| {
-                let last = given.load(Ordering::Relaxed);
-                (last == 0 || turn.saturating_sub(last) > lately) && given.compare_exchange(last, turn, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-            })
-        };
-        pieces.filter(fresh).flat_map(|piece| self.met.iter().skip(piece * PIECE).take(PIECE))
-    }
-}
-
 /// What was ever drawn with, in a file.
-///
-/// A thread of its own writes it. Whoever draws with something for the first time is a thread the frame waits for, and that comes to some thousand times in
-/// the first minutes on a PC: a write is quick as a rule, but with a busy disk one has taken half a second and more.
 pub(crate) struct Drawn {
-    /// What earlier runs met.
-    beside: Beside,
-    /// The names of what stands in the file, or will soon. (By what the descriptions say: their bytes differ from run to run.)
-    known: Arc<Mutex<HashSet<Name>>>,
-    /// The file, written at its end. (Only the thread has this lock for longer.)
-    #[cfg_attr(not(test), allow(dead_code))]
-    file: Arc<Mutex<File>>,
-    to_write: Sender<Work>,
-    writer: Option<JoinHandle<()>>,
-}
-
-/// What the writing thread is given, in its order.
-enum Work {
-    /// To be written, and the name it stands for.
-    Record(Option<Name>, Vec<u8>),
-    /// Whoever asks hears when all before this is written. `last`: nothing is written after that, so that the end of the process cuts no record in two.
-    All { done: SyncSender<()>, last: bool },
-    End,
-}
-
-/// The way to the thread of the run's own list, for the end of the process, which lets go of nothing.
-static OPEN: Mutex<Option<Sender<Work>>> = Mutex::new(None);
-
-/// What was drawn with so far is written when this comes back, or `most` is over. `last`: and nothing more is. (Whoever ends the process may hold anything: it
-/// waits for no lock.)
-pub(super) fn written(most: Duration, last: bool) -> bool {
-    let to = OPEN.try_lock().ok().and_then(|to| to.clone());
-    to.is_some_and(|to| asks(&to, most, last))
-}
-
-fn asks(to: &Sender<Work>, most: Duration, last: bool) -> bool {
-    let (done, ready) = sync_channel(1);
-    to.send(Work::All { done, last }).is_ok() && ready.recv_timeout(most).is_ok()
-}
-
-/// A lock whose holder panicked is as good as before.
-fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The writing thread's work.
-fn write_down(waiting: Receiver<Work>, file: &Mutex<File>, known: &Mutex<HashSet<Name>>) {
-    for work in waiting {
-        let (name, record) = match work {
-            Work::Record(name, record) => (name, record),
-            Work::All { done, last } => {
-                let _ = done.send(());
-                if last {
-                    return;
-                }
-                continue;
-            }
-            Work::End => return,
-        };
-        let written = whole_or_not(&mut held(file), |file| file.write_all(&record));
-        // (Not written: it is not known, then, and may be noted again.)
-        if written.is_err()
-            && let Some(name) = name
-        {
-            held(known).remove(&name);
-        }
-    }
-}
-
-impl Drop for Drawn {
-    /// What waits is written first.
-    fn drop(&mut self) {
-        let _ = self.to_write.send(Work::End);
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
-    }
+    /// The file, written at its end, and the names of what stands in it. (By what the descriptions say: their bytes differ from run to run.)
+    known: Mutex<(File, HashSet<Name>)>,
 }
 
 /// What a file says: its pipelines as they were met, with the engine's words for each; how many of them stand before each list of names, and which
@@ -258,20 +135,12 @@ pub(super) fn whole_or_not(file: &mut File, write: impl FnOnce(&mut File) -> std
 }
 
 impl Drawn {
-    /// What stands in the list of a folder, for a process that draws nothing: the game may be running, and is the one who writes it.
-    pub(crate) fn read(folder: &Path) -> Vec<Wanted> {
-        std::fs::read(folder.join(FILE)).map_or_else(|_| Vec::new(), |have| of_file(&have))
-    }
-
-    /// The list of a folder, and what stands in it: first what this run is likely to draw with. An error: somebody else writes it, or it cannot be.
+    /// The list of a folder, and what stands in it: first what this run is likely to draw with.
     pub(crate) fn open(folder: &Path) -> Result<(Drawn, Vec<Wanted>), String> {
         let path = folder.join(FILE);
         let of = |e: std::io::Error| format!("{}: {e}", path.display());
         std::fs::create_dir_all(folder).map_err(of)?;
-        // (Whoever looks through new files may have it for a moment.)
-        let patience = Patience::of(Duration::from_secs(2));
-        let ours = || patience.with(|| OpenOptions::new().write(true).create(true).truncate(false).share_mode(SHARE_READ).open(&path));
-        let mut file = ours().map_err(of)?;
+        let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(of)?;
         let have = std::fs::read(&path).map_err(of)?;
         let said = Said::of(&have);
         let order = said.by_use();
@@ -283,57 +152,41 @@ impl Drawn {
                 Ok(()) => whole = anew.len(),
                 Err(why) => tracing::warn!("PC renderer: {}: {why}; it stays as it is", path.display()),
             }
-            file = ours().map_err(of)?;
+            file = OpenOptions::new().write(true).open(&path).map_err(of)?;
         }
         file.set_len(whole as u64).and_then(|()| file.seek(SeekFrom::End(0))).map_err(of)?;
         if whole == 0 {
             file.write_all(TAG).map_err(of)?;
         }
-        let known: Arc<Mutex<HashSet<Name>>> = Arc::new(Mutex::new(said.names.keys().copied().collect()));
-        let file = Arc::new(Mutex::new(file));
-        let (to_write, waiting) = channel();
-        let writer = {
-            let (file, known) = (file.clone(), known.clone());
-            std::thread::Builder::new().name("drawn with".into()).spawn(move || write_down(waiting, &file, &known)).map_err(of)?
-        };
-        *held(&OPEN) = Some(to_write.clone());
-        let before = order.iter().map(|&i| said.met[i].0.clone()).collect();
-        let beside = if brings_those_beside() { Beside::of(said.met.into_iter().map(|(of, _)| of).collect()) } else { Beside::default() };
-        Ok((Drawn { beside, known, file, to_write, writer: Some(writer) }, before))
-    }
-
-    /// Whether [`Self::beside`] knows anything.
-    pub(crate) fn knows_neighbours(&self) -> bool {
-        !self.beside.met.is_empty()
-    }
-
-    /// What earlier runs met beside a pipeline, but for what was asked for that way within the last `lately` turns ([`Beside`]).
-    pub(crate) fn beside(&self, of: &Pipeline, quad: bool, turn: u32, lately: u32) -> impl Iterator<Item = &Wanted> {
-        self.beside.beside(name_of(of, quad), turn, lately)
+        let known = said.names.keys().copied().collect();
+        Ok((Drawn { known: Mutex::new((file, known)) }, order.iter().map(|&i| said.met[i].0.clone()).collect()))
     }
 
     /// Something is drawn with a pipeline. `words`: how the engine described it.
     pub(crate) fn note(&self, of: &Pipeline, quad: bool, words: &[u8]) {
         let name = name_of(of, quad);
-        if held(&self.known).insert(name) {
-            self.put(Some(name), record(words, u32::from(quad)));
+        let mut k = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let (file, known) = &mut *k;
+        if !known.insert(name) {
+            return;
         }
-    }
-
-    fn put(&self, name: Option<Name>, record: Vec<u8>) {
-        let _ = self.to_write.send(Work::Record(name, record));
+        // (Not written: it is not known, then, and may be noted again.)
+        if whole_or_not(file, |file| file.write_all(&record(words, u32::from(quad)))).is_err() {
+            known.remove(&name);
+        }
     }
 
     /// These were drawn with in the last minutes, the latest first: the next start makes them before others.
     pub(crate) fn lately(&self, names: &[Name]) {
         if !names.is_empty() {
             let words: Vec<u8> = NAMES.into_iter().chain(names.iter().flat_map(|n| n.to_le_bytes())).collect();
-            self.put(None, record(&words, USED));
+            let mut k = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = whole_or_not(&mut k.0, |file| file.write_all(&record(&words, USED)));
         }
     }
 
     pub(crate) fn len(&self) -> usize {
-        held(&self.known).len()
+        self.known.lock().unwrap_or_else(PoisonError::into_inner).1.len()
     }
 }
 
@@ -366,16 +219,6 @@ fn of_the_world((mesh, pixel, targets, depth): &(bool, bool, Vec<i32>, i32)) -> 
     *depth == WORLD_DEPTH && (*pixel && WORLD.contains(&&**targets) || FADES.contains(&(*mesh, *pixel, &**targets)))
 }
 
-/// Whether what is drawn with it may fade in and out.
-pub(super) fn fades(p: &Pipeline) -> bool {
-    kind(p).is_some_and(|k| of_the_world(&k))
-}
-
-/// Whether it draws the world's colours ([`WORLD`]), not its depth alone and nothing else.
-pub(super) fn is_world_colour(p: &Pipeline) -> bool {
-    kind(p).is_some_and(|(_, pixel, targets, depth)| pixel && depth == WORLD_DEPTH && WORLD.contains(&&*targets))
-}
-
 /// The pipelines of `all` and `drawn`, those that the game will most likely want first, each with a number for that: what was drawn with (0), what is
 /// made of programs something was drawn with, what has one of them, the rest; then, with the quad mask, all of a kind that something was drawn with so,
 /// and of the world's ([`WORLD`], [`FADES`]).
@@ -405,7 +248,7 @@ pub(super) mod tests {
     use super::*;
     use crate::render::compiled::tests::folder;
     use crate::render::pipelines::{KEPT, Pipelines, STAYS};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     /// A compute pipeline's description, as the engine's are written down; and one of a vertex and a pixel program.
     pub(in crate::render) fn compute(hash: u64) -> Vec<u8> {
@@ -504,38 +347,6 @@ pub(super) mod tests {
         drop(pipelines);
         let after = memory(&gpu.device);
         println!("gone: {:.0} MiB of ordinary memory, {:.0} on the card", after.0 - before.0, after.1 - before.1);
-    }
-
-    /// How long draws stand that want 64 pipelines one after the other, all of them from disk: each asked for when its draw comes, or all of them at
-    /// once with the first (then they are made beside each other). `XIAOHU_NATIVE_TEST_MOST`: so many of the list. (See [`of_a_run`]; the first run compiles.)
-    #[test]
-    #[ignore = "needs the pack and the list a run of the game kept"]
-    fn what_draws_wait_for_pipelines_that_are_wanted_together() {
-        const GROUP: usize = 64;
-        let most = std::env::var("XIAOHU_NATIVE_TEST_MOST").map_or(1024, |v| v.parse().expect("a number"));
-        let gpu = crate::render::testgpu::Gpu::get().expect("a card");
-        let (pipelines, drawn) = of_a_run(&gpu.device);
-        let mut took = [Vec::new(), Vec::new()];
-        for (n, group) in drawn[..drawn.len().min(most)].chunks_exact(GROUP).enumerate() {
-            let together = n % 2 == 1;
-            let began = Instant::now();
-            for (i, (p, quad)) in group.iter().enumerate() {
-                let made = pipelines.get(p, *quad);
-                if i == 0 && together {
-                    // (As `Programs::beside` does it.)
-                    let kept = |p: &Pipeline, quad| pipelines.missing(p, quad).is_ok_and(|(what, _)| what == crate::render::pipelines::Missing::Nothing);
-                    group[1..].iter().filter(|(p, quad)| kept(p, *quad)).for_each(|(p, quad)| drop(pipelines.prepare(p, *quad)));
-                }
-                made.wait(Duration::from_secs(60));
-            }
-            took[usize::from(together)].push(began.elapsed().as_secs_f64() * 1000.0);
-        }
-        for (how, mut all) in ["one after the other", "all with the first"].into_iter().zip(took) {
-            all.sort_by(f64::total_cmp);
-            println!("{how}: {} groups of {GROUP}, half of them within {:.0} ms, the longest {:.0}", all.len(), all[all.len() / 2], all[all.len() - 1]);
-        }
-        let s = pipelines.stats();
-        println!("{} made, {} of them from disk, {} failed", s.made, s.from_disk, s.failed);
     }
 
     /// How many of the pipelines a list met last (`XIAOHU_NATIVE_TEST_LAST`) others had (`XIAOHU_NATIVE_TEST_DRAWN`: files, with `;` between them).
@@ -656,76 +467,23 @@ pub(super) mod tests {
         let path = at.join(FILE);
         let (drawn, _) = Drawn::open(&at).expect("a list");
         let note = |hash: u64| drawn.note(&of(&compute(hash)), false, &compute(hash));
-        // (Until the thread has written what was said so far. A failed write is seen by what it leaves: the name is gone.)
-        let until = |is: &dyn Fn() -> bool| {
-            let began = Instant::now();
-            while !is() {
-                assert!(began.elapsed() < Duration::from_secs(20));
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        };
-        let len = || std::fs::metadata(&path).unwrap().len() as usize;
         note(1);
-        until(&|| len() == TAG.len() + record(&compute(1), 0).len());
         let half = record(&compute(2), 0);
-        let written = whole_or_not(&mut held(&drawn.file), |file| {
+        let written = whole_or_not(&mut drawn.known.lock().unwrap().0, |file| {
             file.write_all(&half[..half.len() / 2])?;
             Err(std::io::ErrorKind::StorageFull.into())
         });
         assert!(written.is_err());
         // One that could not be written is not known.
-        let ours = std::mem::replace(&mut *held(&drawn.file), File::open(&path).unwrap());
-        drawn.lately(&[name_of(&of(&compute(1)), false)]);
+        let ours = std::mem::replace(&mut drawn.known.lock().unwrap().0, File::open(&path).unwrap());
         note(3);
-        until(&|| drawn.len() == 1);
-        *held(&drawn.file) = ours;
+        drawn.lately(&[name_of(&of(&compute(1)), false)]);
+        assert_eq!(drawn.len(), 1);
+        drawn.known.lock().unwrap().0 = ours;
         note(3);
         note(4);
         drop(drawn);
         assert_eq!(hashes(&Drawn::open(&at).expect("a list").1), [(1, 0, false), (3, 0, false), (4, 0, false)]);
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    #[test]
-    fn whoever_draws_does_not_stand_for_the_file() {
-        let at = folder("behind");
-        let (drawn, _) = Drawn::open(&at).expect("a list");
-        {
-            // (The disk is busy: nobody gets at the file. That nobody stands here shows in that this ends at all.)
-            let _busy = held(&drawn.file);
-            (1..=50).for_each(|hash| drawn.note(&of(&compute(hash)), false, &compute(hash)));
-            drawn.lately(&[name_of(&of(&compute(7)), false)]);
-            assert_eq!(drawn.len(), 50);
-            // The process ends: it does not wait for ever for such a disk.
-            assert!(!asks(&drawn.to_write, Duration::from_millis(20), false));
-        }
-        // The process ends, which lets go of nothing: all is in the file even so.
-        assert!(asks(&drawn.to_write, Duration::from_secs(20), false));
-        assert_eq!(Drawn::read(&at).len(), 50);
-        // The very last time: what comes behind that is not begun.
-        assert!(asks(&drawn.to_write, Duration::from_secs(20), true));
-        drawn.note(&of(&compute(51)), false, &compute(51));
-        assert!(!asks(&drawn.to_write, Duration::from_millis(200), true));
-        // And all of it is there when the run is over.
-        drop(drawn);
-        let all = hashes(&Drawn::open(&at).expect("a list").1);
-        assert_eq!((all.len(), all[0].0), (50, 7));
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    /// The step that compiles for later may run beside the game.
-    #[test]
-    fn only_one_writes_the_list_and_others_read_it() {
-        let at = folder("alone");
-        assert!(Drawn::read(&at).is_empty(), "there is none yet");
-        let (drawn, _) = Drawn::open(&at).expect("a list");
-        drawn.note(&of(&compute(1)), false, &compute(1));
-        assert!(asks(&drawn.to_write, Duration::from_secs(20), false));
-        assert!(Drawn::open(&at).is_err());
-        assert_eq!(hashes(&Drawn::read(&at)), [(1, 0, false)]);
-        drawn.note(&of(&compute(2)), false, &compute(2));
-        drop(drawn);
-        assert_eq!(hashes(&Drawn::open(&at).expect("a list").1), [(1, 0, false), (2, 0, false)]);
         let _ = std::fs::remove_dir_all(&at);
     }
 

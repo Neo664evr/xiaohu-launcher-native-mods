@@ -125,13 +125,6 @@ function Resolve-XiaohuExe([string]$Repo, [string]$Build = 'release') {
 
 # launcher.start.* of locales\en.json, for a folder where no language file can be read.
 $StartEnglish = @{
-    build_all = 'Build every shader (not needed for playing)'
-    build_all_about = 'About 84,600 shaders, around {0} min on this PC, often longer. The processor works at full load the whole time.'
-    build_common = 'Build the common ones (enough for playing)'
-    build_common_about = 'About 6,500 shaders, around {0} min. The rest is made while you play, when it is first seen.'
-    build_gently = 'Your PC went down during the last shader build, so this one goes gently: it takes longer.'
-    build_none = 'Play now'
-    build_none_about = 'No waiting; some things appear late the first time.'
     card_refused = 'The graphics card or its driver could not be used. Install the newest graphics driver, restart the PC and try again. On a laptop, choose the strong graphics card for this program (Windows Settings, System, Display, Graphics).'
     d3d12_missing = 'The file D3D12Core.dll beside the game program is missing or cannot be used. Open This PC in the launcher and click Get D3D12 (about 25 MB, once), or start Get-D3D12.cmd in this folder. Then try again.'
     exe_missing = 'The game program (victory.exe) is missing. Most often a virus scanner has put it away: look in its list of quarantined files (Windows Security, Protection history), restore the file and allow this folder. Or the zip was not unpacked whole: unpack it again (Extract All).'
@@ -3206,10 +3199,6 @@ function Test-IsOwnNvidiaProfile([string]$ProfileName) {
     return ($n -ieq 'Xiaohu (shader heap)' -or $n -ieq 'Victory (shader heap)')
 }
 
-# NVIDIA's driver itself keeps the name victory.exe under a game that is long gone, "The Culling": our program is in that entry on
-# every PC where nobody has moved it. (Only by that very name: an entry that takes it in by a pattern is another matter.) Pure.
-function Test-IsNvidiaNamesake([string]$ProfileName, [string]$Application) { return ("$ProfileName".Trim() -ieq 'The Culling' -and "$Application".Trim() -ieq 'victory.exe') }
-
 # Pure parser for `victory.exe nv-profile` stdout/stderr. Never throws.
 # Recognizes victory.exe, xiaohu.exe, renamed exes, and full launch paths (junctions / XIAOHU_STABLE_PATH).
 function ConvertFrom-NvidiaShaderHeapOutput([string]$Text, [bool]$IsNvidiaHint = $true, [int64]$CardMB = 0, [string]$ExeName = '') {
@@ -3250,8 +3239,7 @@ function ConvertFrom-NvidiaShaderHeapOutput([string]$Text, [bool]$IsNvidiaHint =
                 $mb = [int][Math]::Round([double]$Matches[1])
             }
             if ($null -eq $mb) { continue }
-            $app = [regex]::Match($line, '(?i)matched application\s+"([^"]*)"').Groups[1].Value
-            $row = @{ MB = $mb; NotSet = $notSet; ProfileName = $profName; Namesake = ($base -ieq 'victory.exe' -and (Test-IsNvidiaNamesake $profName $app)); Label = $label; Base = $base }
+            $row = @{ MB = $mb; NotSet = $notSet; ProfileName = $profName; Label = $label; Base = $base }
             if ($wantBase -and ($base -ieq $wantBase)) { $ownRows.Add($row) }
             if ($base -ieq 'victory.exe') { $victoryRows.Add($row) }
             elseif ($base -ieq 'xiaohu.exe') { $xiaohuRows.Add($row) }
@@ -3268,11 +3256,8 @@ function ConvertFrom-NvidiaShaderHeapOutput([string]$Text, [bool]$IsNvidiaHint =
         }
         $minMB = [int]$minRow.MB
         $profileName = [string]$minRow.ProfileName
-        # (Namesake: NVIDIA's own entry for the name victory.exe, which the tool may set once the player asks for it; never by itself at a start.)
         $heapTarget = if ($byPathMismatch) {
             'ByPath'
-        } elseif ($minRow.Namesake) {
-            'Namesake'
         } elseif ($profileName -and -not (Test-IsOwnNvidiaProfile $profileName)) {
             'Existing'
         } else {
@@ -3299,8 +3284,6 @@ function ConvertFrom-NvidiaShaderHeapOutput([string]$Text, [bool]$IsNvidiaHint =
         } elseif ($heapTarget -eq 'Existing') {
             $optInCmd = if ($targetMB -eq 1024) { 'Fix-NVIDIA-ShaderHeap.cmd -MB 1024 -AllowExistingProfile' } else { 'Fix-NVIDIA-ShaderHeap.cmd -AllowExistingProfile' }
             "NVIDIA shader heap is $reportedMB MiB in another program's NVIDIA profile `"$profileName`" - remove this exe from `"$profileName`" in NVIDIA Profile Inspector then run Fix-NVIDIA-ShaderHeap.cmd, or opt in for every program in `"$profileName`" with: $optInCmd."
-        } elseif ($heapTarget -eq 'Namesake') {
-            "NVIDIA shader heap is $reportedMB MiB (can cause 0x887A0005 crashes): NVIDIA keeps the name victory.exe under an old game, `"$profileName`" - click Fix Shader Heap ($targetLabel) or double-click Fix-NVIDIA-ShaderHeap.cmd once."
         } elseif ($wasNotSet -or $reportedMB -eq 512) {
             "NVIDIA shader heap is at default 512 MiB (can cause 0x887A0005 crashes) - click Fix Shader Heap ($targetLabel) once."
         } else {
@@ -4222,14 +4205,16 @@ function Save-PrebuildChoice([string]$RepoRoot, [string]$Choice) {
 
 # Exact shared option texts for both the WPF launcher dialog and the console prompt.
 function Get-PrebuildOptionTexts($AllEst, $CommonEst) {
-    # (The common ones are the choice for playing; all of them is long work at full load, and nobody has to do it.)
+    $allTxt = if ($AllEst -and $AllEst.Text) { [string]$AllEst.Text } else { 'about 7 minutes' }
+    $comTxt = if ($CommonEst -and $CommonEst.Text) { [string]$CommonEst.Text } else { 'about 2 minutes' }
+    $comCap = if ($comTxt.Length -gt 0) { $comTxt.Substring(0, 1).ToUpperInvariant() + $comTxt.Substring(1) } else { $comTxt }
     return @{
-        AllTitle    = Get-StartText 'build_all'
-        AllDesc     = Get-StartText 'build_all_about' @($(if ($AllEst -and $AllEst.Minutes) { $AllEst.Minutes } else { 7 }))
-        CommonTitle = Get-StartText 'build_common'
-        CommonDesc  = Get-StartText 'build_common_about' @($(if ($CommonEst -and $CommonEst.Minutes) { $CommonEst.Minutes } else { 2 }))
-        NowTitle    = Get-StartText 'build_none'
-        NowDesc     = Get-StartText 'build_none_about'
+        AllTitle    = 'Build all shaders first'
+        AllDesc     = "Smoothest: nothing is built while you play; $allTxt on this PC, once per driver or version change."
+        CommonTitle = 'Build the common ones'
+        CommonDesc  = "${comCap}: what a normal session uses; the rest when first seen."
+        NowTitle    = 'Play now'
+        NowDesc     = 'Shortest wait; some things appear late the first time.'
     }
 }
 
@@ -4510,54 +4495,6 @@ function New-ShaderBuildLogger {
     } catch { }
     return $logger
 }
-
-# A PC that went down in the middle of a shader build (all cores at full load for many minutes) gets the next one gently.
-# Whether Windows wrote, within three days of $Since, that the PC had stopped without being shut down. False where it cannot be read.
-function Test-PcWentDown([datetime]$Since) {
-    try {
-        $all = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41, 6008; StartTime = $Since; EndTime = $Since.AddDays(3) } -MaxEvents 50 -ErrorAction Stop)
-        return @($all | Where-Object { $_.ProviderName -in 'Microsoft-Windows-Kernel-Power', 'EventLog' }).Count -gt 0
-    } catch { return $false }
-}
-# Whether a build stopped without any end in its log and the PC went down behind its start, with no finished one since. $Down: tests.
-function Test-BuildTookPcDown([string]$LogsDir, [scriptblock]$Down = { param($t) Test-PcWentDown $t }) {
-    try {
-        if (-not $LogsDir -or -not [IO.Directory]::Exists($LogsDir)) { return $false }
-        foreach ($f in @([IO.Directory]::GetFiles($LogsDir, 'shader-build-*.log') | Sort-Object -Descending)) {
-            if ([IO.Path]::GetFileName($f) -notmatch '^shader-build-(\d{8}-\d{6})\.log$') { continue }
-            $began = [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
-            $end = [regex]::Match([IO.File]::ReadAllText($f), '(?m)^\S+ \S+ end: outcome=(\w+)')
-            if ($end.Groups[1].Value -eq 'finished') { return $false }
-            if (-not $end.Success -and (& $Down $began)) { return $true }
-        }
-    } catch { }
-    return $false
-}
-function Get-GentleThreads([int]$Logical = [Environment]::ProcessorCount) { return [int][Math]::Max(2, [Math]::Min(4, [Math]::Floor($Logical / 4))) }
-# The threads of a gentle build, 0 for an ordinary one: also where the player has named a number (a line, the window, settings.ini).
-# (XIAOHU_WORKERS_BY_LAUNCHER=1: what the environment says is the launcher's own.)
-function Get-GentleBuild([string]$LogsDir, $Menu, [string]$Repo, [scriptblock]$Down = { param($t) Test-PcWentDown $t }) {
-    try {
-        foreach ($n in 'PIPELINE_WORKERS', 'PRELOAD_THREADS', 'PRELOAD_CPU') {
-            foreach ($k in "XIAOHU_$n", "VICTORY_$n") {
-                if ("$(if ($Menu) { $Menu[$k] })".Trim() -or ("$env:XIAOHU_WORKERS_BY_LAUNCHER" -ne '1' -and "$([Environment]::GetEnvironmentVariable($k))".Trim())) { return 0 }
-            }
-        }
-        if (-not (Test-BuildTookPcDown $LogsDir $Down)) { return 0 }
-        $ini = Get-TitleIniPath $Menu $Repo
-        if ($ini -and [IO.File]::Exists($ini) -and [regex]::IsMatch([IO.File]::ReadAllText($ini), '(?im)^\s*preload_threads\s*=\s*(?!default\b)[a-z0-9]')) { return 0 }
-        return (Get-GentleThreads)
-    } catch { return 0 }
-}
-# What victory.exe is told for it, for the build alone. (The first name it looks at, and that the count is not one meant for playing.)
-function Get-GentleEnv([int]$Threads) { return @{ XIAOHU_PIPELINE_WORKERS = "$Threads"; XIAOHU_WORKERS_BY_LAUNCHER = '0' } }
-# Sets it in this process and gives back what was there; that goes back in when the build has ended, before the game starts.
-function Enter-GentleBuild([int]$Threads) {
-    $was = @{}
-    if ($Threads) { $set = Get-GentleEnv $Threads; foreach ($k in $set.Keys) { $was[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $set[$k] } }
-    return $was
-}
-function Exit-GentleBuild($Was) { foreach ($k in $Was.Keys) { if ($null -eq $Was[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $Was[$k] } } }
 
 # Feeds one output line from `victory.exe preload` into the logger. Call only on the UI timer tick or main thread.
 function Write-ShaderBuildLogLine {

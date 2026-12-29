@@ -223,7 +223,6 @@ Beside the usual forms, which stay as they are, an NVIDIA card's pack has four m
 | 5 | one of ours in the place of the translation (`shaders/nvidia`: the ground's plants, things on bones, leaves) | its own |
 | 6 | its build for a pair, before or behind a program of form 4 or another of ours | stands with form 5; here the same eight bytes, none for a leaf |
 | 7 | a wide build of one of ours: raw views out of a table over the whole heap, and reads that name their alignment | its own, with bit 8 of the flags |
-| 8 | the wide build of a form 6 | stands with form 7; here what form 6 has |
 
 * `shaders/nvidia/programs.txt` lists the hand-written ones and what is built of each. They are compiled with the pack maker (`build_nvidia.rs`), as the others.
 * **Form 4** goes by the title's signature alone: which elements are 16-bit reals of two columns or more. So both programs of any pair the title compiled

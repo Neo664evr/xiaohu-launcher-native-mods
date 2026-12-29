@@ -104,8 +104,6 @@ static GIVEN: AtomicU8 = AtomicU8::new(NOTHING);
 /// We make pictures between the engine's.
 static GENERATES: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The frames are so light that the card would take its clocks down ([`super::awake`]).
-static LIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Intel's frame generation comes with its own low latency ([`super::xess`]) and needs it on: that is told of the frames then, and holds the ticks. Two that
 /// hold frames back would wait for each other, so the driver's mode is off meanwhile, whatever the setting says.
@@ -159,28 +157,7 @@ pub(super) fn now() -> u8 {
     if RESTS.load(Relaxed) {
         return RESTING;
     }
-    if !ACTIVE.load(Relaxed) {
-        return OFF;
-    }
-    let is = GIVEN.load(Relaxed) & !OURS;
-    // (A menu's boost is nothing the player chose.)
-    if is == BOOST && WANTED.load(Relaxed) == ON { ON } else { is }
-}
-
-/// The frames are light from here on, or are not any more. The engine's next thread that comes by tells the driver.
-pub(super) fn light(is: bool) {
-    LIGHT.store(is, Relaxed);
-}
-
-/// "On" is "boost" while the frames are light. Not where the mode is not there (`active`), nor beside our own wait, which goes without boost.
-fn lifted(mode: u8, light: bool, active: bool, generates: bool) -> u8 {
-    if light && active && !generates && mode == ON { BOOST } else { mode }
-}
-
-/// Whether two modes hold a tick back in the same way: boost alone changes nothing of what is known of the lead.
-fn alike(before: u8, now: u8) -> bool {
-    let waits = |mode: u8| (mode & !OURS != OFF, mode & OURS);
-    before != NOTHING && waits(before) == waits(now)
+    if ACTIVE.load(Relaxed) { GIVEN.load(Relaxed) & !OURS } else { OFF }
 }
 
 /// Whether we make pictures between the engine's from here on.
@@ -229,9 +206,7 @@ fn boosted(mode: u8, ours: bool) -> bool {
 }
 
 fn api() -> Option<Way> {
-    let generates = GENERATES.load(Relaxed);
-    let asked = || lifted(meant(WANTED.load(Relaxed), streamline::needs_reflex()), LIGHT.load(Relaxed), ACTIVE.load(Relaxed), generates);
-    let wanted = if RESTS.load(Relaxed) { OFF } else { waited(asked(), generates) };
+    let wanted = if RESTS.load(Relaxed) { OFF } else { waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed)) };
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
     }
@@ -248,8 +223,7 @@ fn api() -> Option<Way> {
 fn give(wanted: u8) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = GIVEN.load(Relaxed);
-    if before == wanted {
+    if GIVEN.load(Relaxed) == wanted {
         return;
     }
     let given = wanted;
@@ -264,7 +238,7 @@ fn give(wanted: u8) {
     let active = match api {
         None if through => {
             let answer = streamline::reflex_set(wanted.into());
-            let raised = if on && WANTED.load(Relaxed) == OFF { " (its generated pictures need it, so it is on although the setting says off)" } else { "" };
+            let raised = if wanted > WANTED.load(Relaxed) { " (its generated pictures need it, so it is on although the setting says off)" } else { "" };
             tracing::info!("Reflex by Streamline: low latency mode {}{raised}, answer {answer}", ["off", "on", "on, with boost"][usize::from(wanted.min(BOOST))]);
             on && answer == 0
         }
@@ -304,13 +278,8 @@ fn give(wanted: u8) {
     if !active {
         forget();
     }
-    if on && !active {
-        // (Should it be the boost of light frames that is refused: not again before the next ones.)
-        LIGHT.store(false, Relaxed);
-    }
-    if BY_STREAMLINE.swap(through, Relaxed) != through || !alike(before, given) {
-        lead::anew();
-    }
+    BY_STREAMLINE.store(through, Relaxed);
+    lead::anew();
     ACTIVE.store(active, Relaxed);
     GIVEN.store(given, Release);
 }
@@ -646,14 +615,6 @@ mod tests {
         assert_eq!([OFF, ON, BOOST].map(|m| waited(m, true)), [OFF, ON | OURS, BOOST | OURS]);
         assert_eq!([OFF, ON, BOOST].map(|m| boosted(m, false)), [false, false, true]);
         assert_eq!([OFF, ON, BOOST].map(|m| boosted(m, true)), [false; 3]);
-    }
-
-    #[test]
-    fn light_frames_lift_the_mode_that_is_on_and_no_other() {
-        assert_eq!([OFF, ON, BOOST].map(|m| lifted(m, true, true, false)), [OFF, BOOST, BOOST]);
-        assert_eq!([(false, true, false), (true, false, false), (true, true, true)].map(|(l, a, g)| lifted(ON, l, a, g)), [ON; 3]);
-        assert!(alike(ON, BOOST) && alike(BOOST, ON) && alike(ON | OURS, BOOST | OURS));
-        assert!(!alike(NOTHING, ON) && !alike(OFF, ON) && !alike(ON, ON | OURS) && !alike(BOOST, OFF));
     }
 
     #[test]

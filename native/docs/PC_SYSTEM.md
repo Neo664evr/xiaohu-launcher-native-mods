@@ -47,7 +47,7 @@ Before it, `xiaohu-native.exe` writes the monitor's size into the settings of a 
 3. Folders: the game's, the player's (`<data>/7952987A/`: `saves`, `storage`, `temp`, `settings.ini`, `crashes.log`), and what can be made again
    (`<cache>/`: `pipelines`, `dstorage`, `images`). In `crashes.log` a crash is written down in two steps: what and where it is first, then the
    stack and what the registers point at, so a second fault meanwhile loses only the rest. A process has one filter for crashes nobody handled, and
-   a library that sets its own takes our place: it is taken back whenever the status lines are written, and the log names the library. The program's own log has the same report behind its line `the game ends here: …`, and says why if `crashes.log` could not be written; that line comes with the reason where the engine stops itself for one that is
+   a library that sets its own takes our place: it is taken back whenever the status lines are written, and the log names the library. The program's own log has one line of it, `the game ends here: …`, with the reason where the engine stops itself for one that is
    known (`system/ending.rs`); after an end at the start, `xiaohu-native.exe` says the same. What can be made again leaves the last 4 GiB of its disk alone: they are the saves'.
    (The process that only compiles pipelines goes no further than this: PC_RENDER.md, "Pipelines before play".)
 4. Nobody else plays with the same saves (`system/alone.rs`): two would write over each other's. A file in the player's folder is held open that nobody can
@@ -121,7 +121,6 @@ instruction each that reads a number of ours. It has not been measured in the ga
 | `textures` | streaming of textures names files and levels instead of memory |
 | `small` | the upscaler there is only on the console; a limit on how far the camera turns in a frame; how far reflected light reaches at the finest quality; the limit on how far apart the light's probes are, which the engine overwrote (after "ultra" every other quality was dark, dotted and slow); probes twice as far apart at "ultra" in pictures so large that a ray's 16 bits cannot name them all (above 2560x1440 the lower part had no light but that of lamps); the dark edges when aiming |
 | `requests` | a crash (`+0x1EC8C3D`, reading at 0x28): a request of an object that is emptied while the engine works on it is left alone |
-| `cutscene_question` | a crash (`+0x1d7b3b0`): whether a cutscene plays, asked by a mod while the world loads, is answered with no |
 | `shared_shader` | a crash (`+0x5387667`): a shader that a frame on its way still draws with stays when a setting has the engine make its pictures anew |
 | `title_ends`, `wait_events`, `save_wait`, `stale_job`, `full_pool`, `bare_vehicle` | the game's own ends that players met (below) |
 | `budget` | room for the back buffers of this output |
@@ -143,8 +142,6 @@ None changes what happens while the game's code goes well.
 | ... `phases` | a frame with more recording jobs than the ring's 128 places waits for one that was left out (`+0x43C3B46`) |
 | ... `lookup` | a search for a thing that is gone goes round for good (`+0x50EB9D1`) |
 | ... `model`, `interior`, `page`, `child` | something is read that is not there, or not any more |
-| ... `part` | a question about a part of an entity that does not have it (`+0x69AF23`, `+0x44F41A4`) |
-| ... `size` | an entry of a game file is in none of the tables that say how large it is (`+0x28CDEBD`) |
 | `XIAOHU_NATIVE_WAIT_EVENTS` | places for events and table locks are lost for good, or handed out though none is free (`+0x55D43A0`, `+0xAD5DB0`) |
 | `XIAOHU_NATIVE_SAVE_WAIT` | a save gives up after 100 frames, in 0.8 s at 120 frames a second; now also not before the console's 3.3 s (`+0x25967D0`) |
 | `XIAOHU_NATIVE_STALE_JOB_GUARD` | a job runs on an object that is gone (`+0x27EFBE`) |
@@ -153,26 +150,7 @@ None changes what happens while the game's code goes well.
 | `XIAOHU_NATIVE_ENTRY_TYPE_GUARD` | an entry of a game file has no type (`+0x56EDAB`; in the loader, by the exception) |
 | `XIAOHU_NATIVE_STREAM_STOP_GUARD` | the game stops over a full pool of streamed memory (`+0x2279DAA`; in the loader): it gets 128 MiB more at a time, up to 512, then ten seconds |
 
-### Its mistakes that end nothing
-
-`engine/mends.rs`. Each compares the game's code first and says in the log what it does. `0` leaves the game as it is, `1` asks for those that are off.
-
-| Switch | By itself | What it mends |
-|---|---|---|
-| `XIAOHU_NATIVE_SCRIPT_RATE` | on | without a limit for the frame rate scripts are told 1,000 frames a second and wait too long; they are told 60 (`+0x3E87E6E`) |
-| `XIAOHU_NATIVE_HAIR_SUN_SHADOWS` | on | hair with the sun behind it glows through at the light quality the game starts with (`+0x3B10A5`). On in Classic, too |
-| `XIAOHU_NATIVE_CULL_AREA` | on | flowers beside the player are gone for single frames: the far corners of the area for near things are worked out in 64 bits (`+0x55CA220`, eight calls a frame). Asked for in Classic |
-| `XIAOHU_NATIVE_WATER_GLASS` | on | windows are black when they are seen from under water (`+0x205046`). Asked for in Classic |
-| `XIAOHU_NATIVE_FIRST_MOVE` | off | a thing just made counts as moved from the middle of the map, and its shadow with ray tracing is dots (`+0x8FBD8`). On in Classic |
-| `XIAOHU_NATIVE_PHONE_LIGHT` | off | the eye forgets the light it had got used to when the phone is opened or closed (`+0x3C23680`, `+0x3C35F40`). Asked for in Classic, too |
-
-For AMD's cards there is `XIAOHU_NATIVE_PC_PIECES_STAY=<MiB>` (`1`: all; off by itself; `system/pieces.rs`): so much of the game's memory stays in reach of the card
-from when it is new, up to 1.8 GB of the PC's memory. For a Radeon that is lost while things are loaded.
-
 ### Less work for the processor
-
-`XIAOHU_NATIVE_FEW_CORES=1` turns on what is marked "for few cores", on a PC with twelve fast processors or fewer
-(`xiaohu-native-core`, `few.rs`; the log's line `processors:` says which kind of PC it is). With more it does nothing. (`few_look`'s own switch works there too, for trying.)
 
 `parts.rs` has a list of parts, each with a switch of its own (`1`, `0`). None of them changes what the game works out. "Few" is twelve fast processors or fewer,
 counted by what the process may use, by its affinity and its processor sets (`xiaohu-native-core`, `processors.rs`: Rust's own count goes by the whole PC on Windows).
@@ -183,14 +161,12 @@ Slow cores beside fast ones do not count for that, but they do for how many thre
 | `ray_rest` | `XIAOHU_NATIVE_PC_RAY_REST` | on | without ray tracing the engine does not prepare its scene for the rays in every frame |
 | `ray_ahead` | `XIAOHU_NATIVE_PC_RAY_AHEAD` | off | with it, what the engine goes through for the rays is fetched into the cache before |
 | `wakes` | `XIAOHU_NATIVE_PC_WAKES` | no | a worker on its way to sleep is woken without a call into the system, and looks into both pools before it sleeps |
-| `few_look` | `XIAOHU_NATIVE_PC_FEW_LOOK` | off, for few cores | one worker for each four fast processors, not all thirteen, looks on for a job before it sleeps, and for 15 us, not 30 (the log's lines "jobs:" have both) |
 | `keep_yield` | `XIAOHU_NATIVE_PC_KEEP_YIELD` | off | two threads the frame waits for do not give their processor away in the middle of it |
 | `queue_turn` | `XIAOHU_NATIVE_PC_QUEUE_TURN` | off | who waits for his turn in one of the engine's queues lets the thread run that he waits for |
 | `scribe` | `XIAOHU_NATIVE_PC_SCRIBE` | off | a second thread makes the driver's calls of long recording jobs (`render/scribe.rs`) |
 | `porter` | `XIAOHU_NATIVE_PC_PORTER` | off | buffers of 256 KiB and more go to the card beside the engine's threads (`render/porter.rs`) |
 | (does not turn) | `XIAOHU_NATIVE_PC_LOCK_LOOP` | off | who waits for a lock looks before it reaches |
 | (does not turn) | `XIAOHU_NATIVE_PC_CONSOLE_ONLY` | on | what a processor does not know of the console's gets other code instead of an exception; nothing on AMD's |
-| (does not turn) | `XIAOHU_NATIVE_SOUND_APART` | off, for few cores | one thread decodes at the mixer's priority, those for Opus packets stand a step above the usual ("Sound") |
 | (does not turn) | `XIAOHU_NATIVE_SOUND_TILES` | on | a room's echo is summed up in tiles ("Sound") |
 
 `XIAOHU_NATIVE_PC_PARTS=<part>[,<part>...][:<frames>]` has up to eleven of them on and off by turns in one run, so that none goes with another, and the log says how
@@ -450,8 +426,9 @@ The player can have it begin again as it is, or with another profile (`system::a
 If the card stops answering, what is known of it is written down and the game ends (`render/crash.rs`). The game's own reporter of crashes would send
 them away; it is kept and never called.
 
-A crash is written down first; then the same is done as far as it goes, by a thread of its own that is waited for four seconds: whoever crashed may hold
-what the others need. When the game has made no progress for half a minute, a thread of the engine's ends it by a crash on purpose (it writes to address
+A crash is written down first (`crashes.log`); then the same is done as far as it goes, the saves before all else, and only then the log hears what is
+known of it. Another thread does all this and is waited for a few seconds each time, for whoever crashed may hold what is needed; it is there from the
+start on, as a new thread comes to nothing while somebody has the lock of Windows' loader. When the game has made no progress for half a minute, a thread of the engine's ends it by a crash on purpose (it writes to address
 nought at `+0x23CF683`, or without that routine at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says how far the card has come with what each
 queue was given, and where every thread is, a line to each stack (`xiaohu_native_loader::dump_stacks`).
 

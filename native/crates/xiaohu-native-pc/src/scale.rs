@@ -16,21 +16,6 @@ const SETTING: usize = 0x28F_1E78;
 const TWO_THIRDS: f32 = f32::from_bits(0x3F2A_AAAB);
 /// What the title itself cuts a scale to.
 const LEAST: f32 = 0.2;
-/// The title's tiled lighting lists 16-pixel tiles in a byte each side: 256 tiles (4096 pixels) at most.
-const MAX_LIT: i32 = 4096;
-
-/// Holds `scale` so neither side of `width` x `height` exceeds [`MAX_LIT`]; unchanged up to 4096 pixels.
-fn lit_scale(width: i32, height: i32, scale: f32) -> f32 {
-    let longest = width.max(height);
-    if longest <= MAX_LIT {
-        return scale;
-    }
-    let mut cap = (f64::from(MAX_LIT) / f64::from(longest)) as f32;
-    while (longest as f32) * cap > MAX_LIT as f32 {
-        cap = f32::from_bits(cap.to_bits() - 1);
-    }
-    scale.min(cap)
-}
 
 /// The instruction that sets `scale`.
 fn sets(scale: f32) -> [u8; 10] {
@@ -93,7 +78,7 @@ static SIZE: AtomicUsize = AtomicUsize::new(0);
 static LEAST_AT: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn size(upscaler: usize, width: *mut i32, height: *mut i32, of_width: i32, of_height: i32) -> i32 {
-    let scale = lit_scale(of_width, of_height, f32::from_bits(crate::render::upscaler::own_part()));
+    let scale = f32::from_bits(crate::render::upscaler::own_part());
     let [is, most] = [0x90, 0x94].map(|at| (upscaler + at) as *mut f32);
     // SAFETY: the title's upscaler, whose own functions write these two so, on the thread that asks it; the functions are the title's, called as it does.
     unsafe {
@@ -116,18 +101,14 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     if let Some(scale) = asked(std::env::var("XIAOHU_NATIVE_PC_SCALE").ok().as_deref())? {
         FIXED.store(scale.to_bits(), Relaxed);
     }
-    // (In a picture of a size that is not the title's own, Xiaohu Native has it draw every pixel,
-    // held within the 4096-pixel lighting grid so tiles past 4096 stay lit.)
-    let output = crate::settings::output();
-    if let Some((w, h)) = output
-        && !xiaohu_native_game::settings::title_lists(w, h)
-    {
-        OTHERWISE.store(lit_scale(w as i32, h as i32, 1.0).to_bits(), Relaxed);
+    // (In a picture of a size that is not the title's own, Xiaohu Native has it draw every pixel.)
+    if crate::settings::output().is_some_and(|(w, h)| !xiaohu_native_game::settings::title_lists(w, h)) {
+        OTHERWISE.store(1f32.to_bits(), Relaxed);
     }
     LEAST_AT.store(base + LEAST_DRAWN, Release);
     // SAFETY: the caller's; the bytes are compared first.
     unsafe { xiaohu_native_loader::detour(base + SIZES.rva, SIZES.entry, SIZES.rip_relative, size as *const () as usize, &SIZE) }.map_err(|e| format!("the title's scale: {e}"))?;
-    let scale = output.map_or_else(|| f32::from_bits(wished()), |(w, h)| lit_scale(w as i32, h as i32, f32::from_bits(wished())));
+    let scale = f32::from_bits(wished());
     if scale == TWO_THIRDS {
         return Ok(());
     }
@@ -184,19 +165,5 @@ mod tests {
     fn the_instruction_is_the_title_s_with_another_number() {
         assert_eq!(sets(TWO_THIRDS), [0xC7, 0x81, 0x90, 0x00, 0x00, 0x00, 0xAB, 0xAA, 0x2A, 0x3F]);
         assert_eq!(sets(1.0), [0xC7, 0x81, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F]);
-    }
-
-    #[test]
-    fn scales_stay_within_the_4096_pixel_lighting_grid() {
-        let row = xiaohu_native_game::settings::SETTINGS.iter().find(|s| s.key == "scaling_mode").unwrap();
-        let parts = || row.choices.iter().map(|c| c.text);
-        assert_eq!(lit_scale(5120, 1440, 1.0), 0.8);
-        assert_eq!(named(lit_scale(5120, 1440, 1.0), parts()), Some("4/5"));
-        assert_eq!(lit_scale(5120, 1440, 0.75), 0.75);
-        assert_eq!(lit_scale(3840, 2160, 1.0), 1.0);
-        assert_eq!(lit_scale(2560, 1440, TWO_THIRDS), TWO_THIRDS);
-        for (w, h) in [(5120, 1440), (5120, 2160), (4097, 1440), (7680, 2160)] {
-            assert!((w.max(h) as f32) * lit_scale(w, h, 1.0) <= 4096.0, "{w}x{h}");
-        }
     }
 }

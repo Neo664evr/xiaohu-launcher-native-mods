@@ -47,7 +47,7 @@ unsafe fn asked<T: Default>(device: &ID3D12Device, group: D3D12_FEATURE) -> T {
 pub(super) enum Radeon {
     /// The RX 6000 cards, and those inside a processor of that time.
     Rdna2,
-    /// The RX 7000 cards for sure.
+    /// The RX 7000 cards, and those inside a processor of that time (Radeon 740M to 890M, 8050S, 8060S). The numbers are our classic engine's (`amdgen.rs`).
     Rdna3,
     /// Every other.
     Later,
@@ -57,7 +57,7 @@ impl Radeon {
     /// By a card's maker and number. (`xiaohu_native_pack`'s `is_rdna2` has the same numbers.)
     fn of(vendor: u32, device: u32) -> Option<Radeon> {
         (vendor == 0x1002).then_some(match device {
-            0x744c | 0x747e | 0x73f0 | 0x7480 | 0x7483 | 0x7499 | 0x749f => Radeon::Rdna3,
+            0x73f0 | 0x7440..=0x749f | 0x1114 | 0x150e | 0x1586 | 0x15bf | 0x15c8 | 0x164f | 0x1900..=0x1902 => Radeon::Rdna3,
             0x73a0..=0x73ff | 0x7420..=0x743f | 0x163f | 0x1435 | 0x164d | 0x1681 | 0x164e | 0x13c0 | 0x1506 => Radeon::Rdna2,
             _ => Radeon::Later,
         })
@@ -83,11 +83,6 @@ static NUMBERS: OnceLock<[u32; 2]> = OnceLock::new();
 /// The renderer's card is AMD's. (Nobody's until there is one.)
 pub(super) fn is_amds() -> bool {
     NUMBERS.get().is_some_and(|&[maker, _]| maker == 0x1002)
-}
-
-/// The renderer's card is NVIDIA's. (Nobody's until there is one.)
-pub(super) fn is_nvidias() -> bool {
-    NUMBERS.get().is_some_and(|&[maker, _]| maker == 0x10de)
 }
 
 /// The PC is a Steam Deck, by its processor's graphics.
@@ -182,28 +177,34 @@ pub(super) fn get() -> Option<&'static Card> {
 /// What this process has of the card's own memory, and how much it may have: what Windows gives it (beyond that, some of it is put
 /// away elsewhere), or less if the player says so ([`super::limit`]).
 pub(super) fn memory_used() -> Option<[u64; 2]> {
-    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL).map(|[used, room]| [used, super::limit::of(super::guard::given(room))])
+    raw().map(|[used, room]| [used, super::limit::of(super::guard::given(room))])
+}
+
+/// The card has no memory apart from the PC's.
+static SHARES: AtomicBool = AtomicBool::new(false);
+
+/// What this process has of the card's memory and what Windows gives it, before any limit. (Where the card's and the PC's are one, whichever of the two
+/// Windows gives it as, but no more than the card counts as: the rest is the PC's to live on.)
+pub(super) fn raw() -> Option<[u64; 2]> {
+    let own = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    if !SHARES.load(Relaxed) {
+        return Some(own);
+    }
+    Some(both(own, memory_of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL).unwrap_or_default(), get()?.memory))
+}
+
+fn both([used, room]: [u64; 2], [more, other]: [u64; 2], most: u64) -> [u64; 2] {
+    [used + more, room.max(other).min(most)]
 }
 
 /// So much of what Windows gives us is left free, or the card's memory is short.
-const SHORT: u64 = 768 << 20;
+pub(super) const SHORT: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    let raw = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
-    super::guard::frame(
-        raw,
-        super::generate::is_made,
-        (
-            || super::handles::files().map_or(0, |files| files.kept_for_later() + files.memory().1),
-            |bytes| {
-                if let Some(files) = super::handles::files() {
-                    files.want_free(bytes);
-                }
-            },
-        ),
-    );
+    let raw = raw();
+    super::guard::frame(raw, super::generate::is_made);
     let free = raw.map(|[used, room]| super::limit::of(super::guard::given(room)).saturating_sub(used));
     IS_SHORT.store(free.is_some_and(|free| super::guard::is_short(free, SHORT, short())), Relaxed);
 }
@@ -229,13 +230,13 @@ pub(super) fn is_done_with(since: Instant) -> bool {
 ///
 /// (The highest number there is, `MAXIMUM`, is not for every program, as Microsoft says; a heap that is refused it would count as the textures of the
 /// files do. The end of the pictures' own range is above all of them, and for everybody.)
-pub(super) fn stays<T: Interface>(device: &ID3D12Device, heap: &T, above: bool) {
+pub(super) fn stays(device: &ID3D12Device, heap: &ID3D12Heap, above: bool) {
     let how = match above {
         true if ranks() => D3D12_RESIDENCY_PRIORITY(D3D12_RESIDENCY_PRIORITY_HIGH.0 | 0xFFFF),
         true => D3D12_RESIDENCY_PRIORITY_MAXIMUM,
         false => D3D12_RESIDENCY_PRIORITY_HIGH,
     };
-    // SAFETY: a live heap, or something else with memory of its own; both lists live for the call. (If it fails it counts as others do.)
+    // SAFETY: a live heap; both lists live for the call. (If it fails the heap counts as others do.)
     let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &heap.cast().ok(), &how)) };
 }
 
@@ -268,7 +269,8 @@ pub(super) fn stays_as_pictures(device: &ID3D12Device, these: &[&ID3D12Resource]
 /// purpose, and what was put away for want of room comes on top.
 pub(super) fn memory() -> Option<[u64; 3]> {
     let ([used, room], [beside, _]) = (memory_used()?, memory_of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?);
-    Some([used, room, beside])
+    // (Where both are one, all of it is in `used`.)
+    Some([used, room, if SHARES.load(Relaxed) { 0 } else { beside }])
 }
 
 /// The same in a few words, for the log.
@@ -327,14 +329,41 @@ pub(super) fn chosen() -> Option<String> {
 /// Of cards with these names and this much memory, the places of those a player can choose: each name once, and none that has next to nothing of its
 /// own while another has. (From Xiaohu Native's `adapter.rs`, GPL-3.0-or-later.)
 fn listed(cards: &[(String, u64)]) -> Vec<usize> {
-    const ENOUGH: u64 = 2 << 30;
+    listed_with(cards, xiaohu_native_core::cards::enough())
+}
+
+/// `enough`: [`xiaohu_native_core::cards::enough`].
+fn listed_with(cards: &[(String, u64)], enough: u64) -> Vec<usize> {
     let first = |i: usize| cards[..i].iter().all(|(name, _)| *name != cards[i].0);
-    let large: Vec<_> = (0..cards.len()).filter(|&i| cards[i].1 >= ENOUGH && first(i)).collect();
+    let large: Vec<_> = (0..cards.len()).filter(|&i| cards[i].1 >= enough && first(i)).collect();
     if large.is_empty() { (0..cards.len()).filter(|&i| first(i)).collect() } else { large }
 }
 
 fn named(cards: &[(IDXGIAdapter1, DXGI_ADAPTER_DESC1)]) -> Vec<(String, u64)> {
     cards.iter().map(|(_, said)| (name_of(said), said.DedicatedVideoMemory as u64)).collect()
+}
+
+/// The most a card counts as that takes the PC's memory.
+const AT_MOST: u64 = 8 << 30;
+
+/// What a card counts as wherever its size is asked for. One with next to nothing of its own takes the PC's: as one of 8 GB at the most. So does one of
+/// AMD's inside a processor (`in_the_processor`), of which the firmware sets a few GB aside.
+fn counts_as(own: u64, shared: u64, in_the_processor: bool) -> u64 {
+    let enough = if in_the_processor { AT_MOST } else { 2 << 30 };
+    if own >= enough { own } else { (own + shared / 2).min(AT_MOST) }
+}
+
+/// AMD's inside a processor, by the numbers of our classic engine (`amdgen.rs`).
+fn in_a_processor(maker: u32, device: u32) -> bool {
+    maker == 0x1002
+        && matches!(
+            device,
+            0x13c0 | 0x1435 | 0x1506 | 0x163f | 0x164d | 0x164e | 0x1681 | 0x1114 | 0x150e | 0x1586 | 0x15bf | 0x15c8 | 0x164f | 0x1900..=0x1902
+        )
+}
+
+fn bytes_of(said: &DXGI_ADAPTER_DESC1) -> u64 {
+    counts_as(said.DedicatedVideoMemory as u64, said.SharedSystemMemory as u64, in_a_processor(said.VendorId, said.DeviceId))
 }
 
 fn name_of(said: &DXGI_ADAPTER_DESC1) -> String {
@@ -348,14 +377,14 @@ pub(super) fn names() -> Vec<String> {
 
 /// The cards a player can choose, in the order they are counted, with the bytes of memory each has.
 pub(super) fn to_choose() -> Vec<(String, u64)> {
-    let all = cards().map(|cards| named(&cards)).unwrap_or_default();
-    listed(&all).into_iter().map(|i| all[i].clone()).collect()
+    let all = cards().unwrap_or_default();
+    listed(&named(&all)).into_iter().map(|i| (name_of(&all[i].1), bytes_of(&all[i].1))).collect()
 }
 
 /// The card that will draw, before it is made: itself, its name and the bytes it has.
 pub(super) fn to_be() -> Option<(IDXGIAdapter1, String, u64)> {
     let (card, said) = in_turn().ok()?.into_iter().next()?;
-    Some((card, name_of(&said), said.DedicatedVideoMemory as u64))
+    Some((card, name_of(&said), bytes_of(&said)))
 }
 
 /// The cards in the order they are tried: the chosen one first.
@@ -372,7 +401,9 @@ fn in_turn() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
         }
         place.map(|i| i + 1)
     };
-    let which = Some(CHOSEN.load(Relaxed)).filter(|&n| n > 0).or_else(told);
+    // (With every maker's cards let in a small one may stand before a real one: the first a player could choose is taken.)
+    let first = || xiaohu_native_core::cards::any().then_some(1);
+    let which = Some(CHOSEN.load(Relaxed)).filter(|&n| n > 0).or_else(told).or_else(first);
     if let Some(which) = which {
         let place = which.checked_sub(1).and_then(|n| listed(&named(&all)).get(n).copied());
         match place {
@@ -385,12 +416,12 @@ fn in_turn() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
 
 /// The maker of the card that will draw and the megabytes it has, before it is made.
 pub(super) fn first() -> Option<(u32, u64)> {
-    in_turn().ok()?.first().map(|(_, said)| (said.VendorId, said.DedicatedVideoMemory as u64 >> 20))
+    in_turn().ok()?.first().map(|(_, said)| (said.VendorId, bytes_of(said) >> 20))
 }
 
 /// The memory of the card that will draw, before it is made (0: nobody says).
 pub(super) fn memory_of_the_first() -> u64 {
-    in_turn().ok().and_then(|all| all.first().map(|(_, said)| said.DedicatedVideoMemory as u64)).unwrap_or(0)
+    in_turn().ok().and_then(|all| all.first().map(|(_, said)| bytes_of(said))).unwrap_or(0)
 }
 
 /// What is to watch over the device has to be there before it: the debug layer (`XIAOHU_NATIVE_D3D12_DEBUG`) and the record of what the card was at when
@@ -409,7 +440,7 @@ fn watched() {
             let mut record: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             match D3D12GetDebugInterface(&mut record) {
                 Ok(()) => record.iter().for_each(|r| {
-                    if crash::on() {
+                    if crash::by_windows() {
                         r.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                     r.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
@@ -502,12 +533,7 @@ pub(super) fn make() -> Result<(), String> {
             refused.push(format!("{name} does not have {}", lacks.join(", ")));
             continue;
         }
-        if !can.in_place && !crawl::by_copies() && xiaohu_native_core::cards::never_has_resizable_bar(&name) {
-            tracing::info!(
-                "PC renderer: {name} is of a kind without Resizable BAR: what the processor writes goes there by copies, and small things are read over the \
-                 bus. There is nothing to change"
-            );
-        } else if !can.in_place && !crawl::by_copies() {
+        if !can.in_place && !crawl::by_copies() {
             tracing::warn!(
                 "PC renderer: the processor cannot write {name}'s memory in place (is Resizable BAR on in the computer's firmware?): what it writes goes there \
                  by copies, and small things are read over the bus, which is slower{}",
@@ -516,7 +542,6 @@ pub(super) fn make() -> Result<(), String> {
         }
         hear(&device);
         // (What the game's heaps are made of is opened from here on, before the game has it.)
-        crate::system::pieces::may_stay(Radeon::of(said.VendorId, said.DeviceId).is_some());
         crate::system::pieces::open_with(&device)?;
         // (Before anything else is made with the device.)
         let samplers = sampler_places::take(&device)?;
@@ -539,7 +564,6 @@ pub(super) fn make() -> Result<(), String> {
             }
         };
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
-        super::arch::card_is(&device);
         renewed::drawn_with(said.VendorId, crate::panels::on_wine());
         let _ = NUMBERS.set([said.VendorId, said.DeviceId]);
         let _ = RX_9000.set(is_rx_9000(said.VendorId, said.DeviceId));
@@ -547,7 +571,17 @@ pub(super) fn make() -> Result<(), String> {
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
-        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers, _met: met });
+        // SAFETY: a plain query with the structure it is for.
+        let shares = unsafe { asked::<D3D12_FEATURE_DATA_ARCHITECTURE1>(&device, D3D12_FEATURE_ARCHITECTURE1) }.UMA.as_bool() && said.VendorId != driver_profile::NVIDIA;
+        SHARES.store(shares, Relaxed);
+        let _ = CARD.set(Card { device, graphics, memory: bytes_of(&said), _samplers: samplers, _met: met });
+        let [own, beside] = [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL].map(|kind| memory_of(kind).map_or(0, |[_, room]| room >> 20));
+        tracing::info!(
+            "PC renderer: Windows gives it {own} MiB as the card's and {beside} MiB of the PC's{}; it counts as one of {} MiB",
+            if shares { ", which are one here" } else { "" },
+            bytes_of(&said) >> 20
+        );
+        super::record::card(&said, &version);
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
@@ -573,7 +607,21 @@ mod tests {
         let of = |all: &[(&str, u64)]| listed(&all.iter().map(|&(name, gib)| (name.to_owned(), gib << 30)).collect::<Vec<_>>());
         assert_eq!(of(&[("large", 16), ("in the processor", 0), ("small", 8), ("large", 16)]), [0, 2]);
         assert_eq!(of(&[("in the processor", 0)]), [0]);
+        assert_eq!(listed_with(&[("large".to_owned(), 12 << 30), ("in the processor".to_owned(), 485 << 20)], 0), [0, 1]);
         assert!(of(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_card_without_memory_of_its_own_counts_with_the_pcs() {
+        let gib = |n: u64| n << 30;
+        // (From 2 GiB of its own on nothing changes.)
+        assert_eq!([gib(2), gib(8), gib(24)].map(|own| counts_as(own, gib(16), false)), [gib(2), gib(8), gib(24)]);
+        assert_eq!(counts_as(485 << 20, gib(15), true), (485 << 20) + gib(15) / 2);
+        assert_eq!(counts_as(485 << 20, gib(48), false), gib(8));
+        assert_eq!([gib(2), gib(4), gib(16)].map(|own| counts_as(own, gib(8), true)), [gib(6), gib(8), gib(16)]);
+        assert!(in_a_processor(0x1002, 0x13c0) && !in_a_processor(0x1002, 0x747e) && !in_a_processor(0x10de, 0x13c0));
+        assert_eq!(both([100, 485], [900, 15_600], 8_192), [1000, 8_192]);
+        assert_eq!(both([100, 7_000], [900, 485], 8_192), [1000, 7_000]);
     }
 
     #[test]
@@ -581,7 +629,9 @@ mod tests {
         let of = |device| Radeon::of(0x1002, device);
         assert_eq!([0x73df, 0x73ff, 0x73ef].map(of), [Some(Radeon::Rdna2); 3]);
         assert_eq!([0x744c, 0x73f0].map(of), [Some(Radeon::Rdna3); 2]);
-        assert_eq!([0x7550, 0x7590, 0x15bf].map(of), [Some(Radeon::Later); 3]);
+        assert_eq!([0x7550, 0x7590, 0x7310].map(of), [Some(Radeon::Later); 3]);
+        assert_eq!([0x7440, 0x7470, 0x749f, 0x15bf, 0x150e, 0x1586, 0x1902].map(of), [Some(Radeon::Rdna3); 7]);
+        assert_eq!([0x13c0, 0x164e, 0x743f].map(of), [Some(Radeon::Rdna2); 3]);
         assert_eq!(Radeon::of(0x10de, 0x73df), None);
         assert_eq!([[0x1002, 0x163f], [0x1002, 0x1435], [0x1002, 0x744c], [0x10de, 0x163f]].map(deck), [true, true, false, false]);
         assert_eq!([(0x1002, 0x7550), (0x1002, 0x7590), (0x1002, 0x15bf), (0x1002, 0x744c), (0x10de, 0x7550)].map(|(v, d)| is_rx_9000(v, d)), [true, true, false, false, false]);

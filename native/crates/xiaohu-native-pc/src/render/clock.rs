@@ -4,12 +4,11 @@
 //! Without the variable a few frames in some minutes are looked at ([`EVERY`], [`LOOKED_AT`]), and the log has a line of each time: a player's frames that
 //! take longer after an hour can be held against those before. A few are looked at as well once frames stay slow ([`SLOW`]): a PC with half a frame a
 //! second never came to the next time. Between them there are no timestamps. (`XIAOHU_NATIVE_PC_RENDER_TIMES=0`: none at all.)
+//! For a record of the run ([`super::record`]) more frames are looked at, more often, and draws by their programs ([`ForRecord`]).
 //!
 //! A list takes a timestamp of the card's wherever the kind of its work changes, and one at its end. When the card is through with it
 //! ([`super::submit`] knows), the time between two of them is added to what the work was. Nothing waits for a timestamp. Work of two kinds that
 //! overlaps on the card counts for the later one, and a queue's time holds whatever the other queue's work took from it.
-//!
-//! Behind each such line comes a second one that adds up all of it, the short ones too, by what it is for ([`super::purpose`]).
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -26,8 +25,6 @@ use crate::d3d::err;
 const MARKS: usize = 2048;
 /// Lists that have some, by their number.
 const LISTS: usize = 2048;
-/// So many programs are named for each purpose.
-const EXAMPLES: usize = 4;
 /// Kinds a report names, on the graphics queue and on the compute queue.
 const NAMED: [usize; 2] = [36, 14];
 
@@ -46,6 +43,12 @@ const REST: Duration = Duration::from_secs(300);
 const MARKS_THEN: usize = 1024;
 const LISTS_THEN: usize = 512;
 const NAMED_THEN: [usize; 2] = [16, 6];
+/// The same three for a record, and which frames it looks at: so many, first so long after the world was there, then as often as this. (A list that draws
+/// the world changes its program some thousand times.)
+const OF_RECORD: (usize, usize, [usize; 2]) = (4096, 512, [60, 30]);
+const LOOKED_AT_FOR_RECORD: u64 = 32;
+const FIRST_FOR_RECORD: Duration = Duration::from_secs(30);
+const EVERY_FOR_RECORD: Duration = Duration::from_secs(120);
 
 /// The end of a list: what goes back to its layout between lists.
 pub(crate) const HOME: u64 = 1;
@@ -170,11 +173,11 @@ impl Clock {
     }
 
     /// What was looked at is over and done with: neither its sums nor its names (textures get other numbers) are for the next time.
-    fn brief(&self) -> [String; 2] {
+    fn brief(&self) -> String {
         super::crawl::took(self.worked());
-        let lines = self.lines();
+        let line = self.line();
         lock(&self.names).clear();
-        lines
+        line
     }
 
     /// How many milliseconds of a frame the card worked on the graphics queue, since the last report.
@@ -183,8 +186,8 @@ impl Clock {
         s.queues[0].busy as f64 / self.rate / s.frames.max(1) as f64
     }
 
-    /// The time since the last report, per frame: by kinds of work, the longest first; and by what they are for.
-    pub(crate) fn lines(&self) -> [String; 2] {
+    /// The time since the last report, per frame.
+    pub(crate) fn line(&self) -> String {
         let s = std::mem::take(&mut *lock(&self.sums));
         let names = lock(&self.names);
         let frames = s.frames.max(1) as f64;
@@ -209,37 +212,8 @@ impl Clock {
             }
             text.push(';');
         }
-        [text, by_purpose(&s, &names, ms)]
+        text
     }
-}
-
-/// All of it by what it is for, each with its longest programs. `ms`: of some ticks, per frame.
-fn by_purpose(s: &Sums, names: &HashMap<u64, String>, ms: impl Fn(u64) -> f64) -> String {
-    fn longest<K>(of: impl IntoIterator<Item = (K, u64)>) -> Vec<(K, u64)> {
-        let mut all: Vec<_> = of.into_iter().collect();
-        all.sort_by_key(|(_, ticks)| std::cmp::Reverse(*ticks));
-        all
-    }
-    let mut text = String::from("what the card's time per frame went to:");
-    for (n, queue) in ["graphics", "compute"].iter().enumerate() {
-        let mut all: HashMap<&str, HashMap<&str, u64>> = HashMap::new();
-        for ((_, kind), (ticks, _)) in s.kinds.iter().filter(|((of, _), _)| *of == n) {
-            let (what, which) = super::purpose::of_work(names.get(kind).map_or("?", |n| n.as_str()));
-            *all.entry(what).or_default().entry(which).or_default() += ticks;
-        }
-        if all.is_empty() {
-            continue;
-        }
-        text.push_str(&format!(" on the {queue} queue"));
-        for ((what, of), ticks) in longest(all.into_iter().map(|(what, of)| { let ticks = of.values().sum::<u64>(); ((what, of), ticks) })) {
-            let of = longest(of);
-            let named: Vec<String> = of.iter().take(EXAMPLES).map(|(which, ticks)| format!("{which} {:.2}", ms(*ticks))).collect();
-            let more = if of.len() > EXAMPLES { format!(", {} more", of.len() - EXAMPLES) } else { String::new() };
-            text.push_str(&format!(" | {what} {:.2} ms ({}{more})", ms(ticks), named.join(", ")));
-        }
-        text.push(';');
-    }
-    text
 }
 
 // SAFETY: D3D12 objects are free-threaded; a list's place among the answers is its own.
@@ -252,22 +226,38 @@ static CLOCK: OnceLock<Option<Clock>> = OnceLock::new();
 static ON: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static OWN: RefCell<Option<(&'static Clock, Open)>> = const { RefCell::new(None) };
+    static OWN: RefCell<Option<(Option<&'static Clock>, Open)>> = const { RefCell::new(None) };
 }
 
 /// Runs `f`, which records a list of our own into `open`: what it does counts by its parts ([`part`]).
 pub(crate) fn parts(clock: Option<&'static Clock>, open: &mut Open, f: impl FnOnce()) {
-    let Some(clock) = clock else { return f() };
-    let lent = Open { list: open.list.clone(), number: open.number, name: open.name, marks: std::mem::take(&mut open.marks), crumbs: Vec::new() };
+    if clock.is_none() && !super::crash::ours() {
+        return f();
+    }
+    let lent = Open { list: open.list.clone(), number: open.number, name: open.name, marks: std::mem::take(&mut open.marks), crumbs: std::mem::take(&mut open.crumbs) };
+    /// (Also when `f` panics: what is recorded after that does not belong to this list.)
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            OWN.take();
+        }
+    }
     OWN.set(Some((clock, lent)));
+    let _over = Over;
     f();
-    open.marks = OWN.take().map_or_else(Vec::new, |(_, lent)| lent.marks);
+    (open.marks, open.crumbs) = OWN.take().map_or_else(Default::default, |(_, lent)| (lent.marks, lent.crumbs));
 }
 
 /// What this thread records from here on into a list of our own is this part of it. (Anywhere else it says nothing.)
 pub(crate) fn part(name: &'static str) {
     OWN.with_borrow_mut(|own| {
-        if let Some((clock, open)) = own {
+        if let Some((_, open)) = own
+            && super::crash::ours()
+        {
+            let list = open.list.clone();
+            super::crash::mark(open, &list, format!("our own: {name}"));
+        }
+        if let Some((Some(clock), open)) = own {
             let kind = name.bytes().fold(0xcbf2_9ce4_8422_2325, |sum: u64, b| (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
             clock.mark(open, kind, || format!("our own: {name}"));
         }
@@ -284,10 +274,16 @@ pub(crate) fn wanted() -> u32 {
     variable().unwrap_or(0)
 }
 
+/// Whether draws are told apart by their programs, not by their targets alone.
+pub(crate) fn by_program() -> bool {
+    wanted() > 1 || variable().is_none() && super::record::on()
+}
+
 /// Starts the clock, for all frames or for a few of them.
 pub(crate) fn start(device: &ID3D12Device) {
     CLOCK.get_or_init(|| {
         let size = match variable() {
+            None if super::record::on() => OF_RECORD,
             None => (MARKS_THEN, LISTS_THEN, NAMED_THEN),
             Some(0) => return None,
             Some(_) => {
@@ -313,6 +309,7 @@ fn there() -> Option<&'static Clock> {
 
 /// The list is closed next. (The frames that are looked at may be over since it was begun.)
 pub(crate) fn closes(open: &mut Open) {
+    super::crash::closes(open);
     if !open.marks.is_empty()
         && let Some(clock) = there()
     {
@@ -383,15 +380,52 @@ impl Looks {
     }
 }
 
-/// A frame is over. Lines for the log, if frames were looked at and the card is through with them.
-pub(crate) fn frame() -> Option<[String; 2]> {
+/// Which frames are looked at for a record.
+struct ForRecord {
+    frame: u64,
+    from: Option<u64>,
+    /// When the next look begins; none: the world is not there yet.
+    next: Option<Instant>,
+}
+
+impl ForRecord {
+    const NEW: ForRecord = ForRecord { frame: 0, from: None, next: None };
+
+    /// A frame is over; `world`: the game's world was drawn by now.
+    fn then(&mut self, now: Instant, world: bool) -> Then {
+        let frame = self.frame;
+        self.frame += 1;
+        if let Some(from) = self.from {
+            return match frame - from {
+                n if n <= LOOKED_AT_FOR_RECORD => Then::Seen(n == LOOKED_AT_FOR_RECORD),
+                n if n < LOOKED_AT_FOR_RECORD + LATER => Then::Nothing,
+                _ => {
+                    self.from = None;
+                    Then::Says
+                }
+            };
+        }
+        if !world || now < *self.next.get_or_insert(now + FIRST_FOR_RECORD) {
+            return Then::Nothing;
+        }
+        self.next = Some(now + EVERY_FOR_RECORD);
+        self.from = Some(frame);
+        Then::Begins
+    }
+}
+
+/// A frame is over. A line for the log, if frames were looked at and the card is through with them.
+pub(crate) fn frame() -> Option<String> {
     static LOOKS: Mutex<(Looks, Option<Instant>)> = Mutex::new((Looks::NEW, None));
+    static OF_THE_RECORD: Mutex<ForRecord> = Mutex::new(ForRecord::NEW);
     let clock = there()?;
     if wanted() > 0 {
         clock.frame();
         return None;
     }
-    let then = {
+    let then = if super::record::on() {
+        lock(&OF_THE_RECORD).then(Instant::now(), super::frames::world_drawn())
+    } else {
         let (looks, before) = &mut *lock(&LOOKS);
         let now = Instant::now();
         looks.then(before.replace(now).map_or(Duration::ZERO, |before| now - before))
@@ -405,7 +439,13 @@ pub(crate) fn frame() -> Option<[String; 2]> {
                 ON.store(false, Relaxed);
             }
         }
-        Then::Says => return Some(clock.brief()),
+        Then::Says => {
+            let line = clock.brief();
+            if super::record::on() {
+                super::record::line("times", super::record::said!("{} marks; {}", if super::crash::is_full() { "many" } else { "few" }, super::record::listed(&line)));
+            }
+            return Some(line);
+        }
     }
     None
 }
@@ -451,31 +491,14 @@ mod tests {
             assert!(large.0 > small.0, "{large:?} {small:?}");
             assert!(q.busy >= large.0 && q.busy <= q.last - q.first, "{} of {}", q.busy, q.last - q.first);
         }
-        let [line, purposes] = clock.lines();
+        let line = clock.line();
         assert!(line.contains("over 2 frames") && line.contains("a large copy") && line.contains("a small one"), "{line}");
-        assert!(purposes.contains(" on the graphics queue | other ") && purposes.contains("(a large copy ") && !purposes.contains("compute"), "{purposes}");
-        assert!(clock.lines()[0].contains("over 0 frames") && lock(&clock.sums).kinds.is_empty());
+        assert!(clock.line().contains("over 0 frames") && lock(&clock.sums).kinds.is_empty());
         assert!(!lock(&clock.names).is_empty());
         clock.brief();
         assert!(lock(&clock.names).is_empty());
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
-    }
-
-    /// Whatever has no line of its own is in it all the same.
-    #[test]
-    fn all_of_it_is_added_up_by_what_it_is_for() {
-        let mut names = HashMap::from([(1, "cs=01 CS_FinalGather_0".to_owned()), (2, "cs=02 CS_IrradianceCache_Shade".to_owned()), (3, "our own: DLSS".to_owned())]);
-        names.extend((10..16).map(|n| (n, format!("cs={n} CS_Bloom{n}"))));
-        let mut s = Sums::default();
-        s.kinds.extend([((0, 1), (500, 1)), ((0, 2), (1500, 2)), ((0, 3), (700, 1)), ((1, 1), (40, 1)), ((0, 99), (10, 1))]);
-        s.kinds.extend((10..16).map(|n| ((0, n), (n, 1))));
-        assert_eq!(by_purpose(&s, &names, |ticks| ticks as f64 / 100.0), concat!(
-            "what the card's time per frame went to: on the graphics queue | light around 20.00 ms (CS_IrradianceCache_Shade 15.00, CS_FinalGather_0 5.00)",
-            " | upscaler 7.00 ms (DLSS 7.00) | after the picture 0.75 ms (CS_Bloom15 0.15, CS_Bloom14 0.14, CS_Bloom13 0.13, CS_Bloom12 0.12, 2 more)",
-            " | other 0.10 ms (? 0.10); on the compute queue | light around 0.40 ms (CS_FinalGather_0 0.40);"
-        ));
-        assert_eq!(by_purpose(&Sums::default(), &names, |_| 0.0), "what the card's time per frame went to:");
     }
 
     #[test]
@@ -487,6 +510,19 @@ mod tests {
             std::iter::once((from, Then::Begins)).chain(seen).chain([(from + LOOKED_AT + LATER, Then::Says)])
         };
         assert_eq!(all, one(EVERY).chain(one(2 * EVERY)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_record_looks_at_frames_of_the_world_alone_and_again_after_a_while() {
+        let (mut looks, began) = (ForRecord::NEW, Instant::now());
+        let mut at = |second: u64, world: bool| looks.then(began + Duration::from_secs(second), world);
+        assert!((0..100).all(|s| at(s, false) == Then::Nothing));
+        assert!((100..130).all(|s| at(s, true) == Then::Nothing));
+        assert_eq!(at(130, true), Then::Begins);
+        let rest: Vec<Then> = (0..LOOKED_AT_FOR_RECORD + LATER).map(|_| at(131, true)).collect();
+        assert_eq!(rest.iter().filter(|t| **t == Then::Seen(false)).count() as u64, LOOKED_AT_FOR_RECORD - 1);
+        assert_eq!((rest[LOOKED_AT_FOR_RECORD as usize - 1], *rest.last().unwrap()), (Then::Seen(true), Then::Says));
+        assert_eq!((at(249, true), at(250, true)), (Then::Nothing, Then::Begins));
     }
 
     #[test]
@@ -529,7 +565,7 @@ mod tests {
         assert_eq!(all, [(0, vec![]), (7, vec![0, 1, 2]), (8, vec![])]);
         all.iter().filter(|(_, marks)| !marks.is_empty()).for_each(|(number, marks)| clock.landed(0, *number, marks));
         clock.frame();
-        let [line, _] = clock.brief();
+        let line = clock.brief();
         assert!(line.contains("in 2 kinds more than these") && line.contains("kind "), "{line}");
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));

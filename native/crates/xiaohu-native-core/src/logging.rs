@@ -50,7 +50,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::log_behind::{AT_THE_END, Behind};
+use crate::log_behind::Behind;
 pub use crate::log_behind::{go as write_behind, stop as write_at_once, written};
 
 /// The most verbose level this build can log.
@@ -110,7 +110,7 @@ fn subscriber(filter: EnvFilter, path: Option<&Path>) -> impl tracing::Subscribe
                 Ok(file) => Some(
                     tracing_subscriber::fmt::layer()
                         .with_ansi(false)
-                        .with_writer(Behind::new(crate::masked::Masked::new(file), AT_THE_END)),
+                        .with_writer(Behind::new(crate::masked::Masked::new(file))),
                 ),
                 Err(error) => {
                     eprintln!("logging: cannot open {path:?}: {error}, continuing with stderr");
@@ -123,7 +123,7 @@ fn subscriber(filter: EnvFilter, path: Option<&Path>) -> impl tracing::Subscribe
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(Behind::new(crate::masked::Masked::new(std::io::stderr()), std::time::Duration::ZERO)),
+                .with_writer(Behind::new(std::io::stderr())),
         )
         .with(file_layer)
 }

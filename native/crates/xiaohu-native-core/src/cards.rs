@@ -14,6 +14,19 @@ pub fn any() -> bool {
     crate::switch::on(ANY)
 }
 
+/// Lets a card be chosen that has next to nothing of its own beside a real one: the small one in the processor, for our own tries on it. In no player's
+/// file, and alone it chooses nothing: the card has to be named as well.
+pub const SMALL: &str = "XIAOHU_NATIVE_SMALL_CARD";
+
+/// The memory a card has to have of its own to be chosen beside others that have as much.
+pub fn enough() -> u64 {
+    enough_with(crate::switch::on(SMALL))
+}
+
+fn enough_with(small: bool) -> u64 {
+    if small { 0 } else { 2 << 30 }
+}
+
 /// Puts the cards this version is for before the others; among both the order stays as it was, Windows' own.
 pub fn ours_first<T>(cards: &mut [T], any: bool, is_ours: impl Fn(&T) -> bool) {
     if !any {
@@ -21,27 +34,10 @@ pub fn ours_first<T>(cards: &mut [T], any: bool, is_ours: impl Fn(&T) -> bool) {
     }
 }
 
-/// Whether NVIDIA's card of this name is of a kind for which there is no Resizable BAR, so that nobody looks for it in the BIOS: NVIDIA gives it from the
-/// RTX 30 on. (By whole numbers: an RTX 2050 is one of the later kind, and so is an RTX 2000 Ada.)
-pub fn never_has_resizable_bar(name: &str) -> bool {
-    const KINDS: [&str; 6] = ["GTX 16", "RTX 2060", "RTX 2070", "RTX 2080", "TITAN RTX", "Quadro RTX"];
-    KINDS.iter().any(|kind| name.contains(kind))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::classic::card_place;
-
-    #[test]
-    fn who_has_no_resizable_bar_is_told_by_the_whole_number() {
-        for name in ["NVIDIA GeForce RTX 2060", "NVIDIA GeForce RTX 2070 SUPER", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA GeForce GTX 1660 Ti", "NVIDIA TITAN RTX"] {
-            assert!(never_has_resizable_bar(name), "{name}");
-        }
-        for name in ["NVIDIA GeForce RTX 2050", "NVIDIA RTX 2000 Ada Generation", "NVIDIA GeForce RTX 3060 Laptop GPU", "NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 5080", "AMD Radeon RX 6600"] {
-            assert!(!never_has_resizable_bar(name), "{name}");
-        }
-    }
 
     const NVIDIA: u32 = 0x10de;
     const AMD: u32 = 0x1002;
@@ -70,6 +66,11 @@ mod tests {
             // (The player's number and a part of the name count in that order for everybody.)
             assert_eq!((card_place(&order, "#1"), card_place(&order, "geforce")), (Some(0), Some(0)));
         }
+    }
+
+    #[test]
+    fn a_small_card_is_chosen_with_its_switch_alone() {
+        assert_eq!((enough_with(false), enough_with(true)), (2 << 30, 0));
     }
 
     #[test]

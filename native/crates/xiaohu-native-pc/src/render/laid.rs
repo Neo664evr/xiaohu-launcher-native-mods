@@ -46,15 +46,6 @@ pub(super) fn drawn_into(shape: &Shape) {
     }
 }
 
-/// So many frames after the last one with a radar there is still one. (Lists are recorded ahead of what the window shows.)
-const LATELY: u64 = 4;
-
-/// Whether the engine draws its radar now.
-pub(crate) fn draws_radar() -> bool {
-    let drew = DREW_RADAR.load(Relaxed);
-    drew != 0 && frames::so_far() <= drew + LATELY
-}
-
 fn is_radar(width: u32, height: u32, format: u32) -> bool {
     (width, height) == (994, 624) && matches!(format, 87 | 90 | 91)
 }
@@ -83,13 +74,16 @@ pub(super) struct Wanted {
 
 impl Wanted {
     pub(super) fn now() -> Wanted {
+        // (Lists are recorded ahead of what the window shows.)
+        const LATELY: u64 = 4;
+        let drew = DREW_RADAR.load(Relaxed);
         Wanted {
             exposure: f32::from_bits(EXPOSURE.load(Relaxed)),
             warmth: f32::from_bits(WARMTH.load(Relaxed)),
             scale: f32::from_bits(RADAR.load(Relaxed)),
             at_edge: AT_EDGE.load(Relaxed),
             lift: f32::from_bits(LIFT.load(Relaxed)),
-            radar: draws_radar(),
+            radar: drew != 0 && frames::so_far() <= drew + LATELY,
         }
     }
 

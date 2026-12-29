@@ -19,8 +19,6 @@ pub(crate) enum When {
     /// (Nobody just now: what was meant for them waits for a run that shows it.)
     #[allow(dead_code)]
     WithFew,
-    /// Where there are few cores and `XIAOHU_NATIVE_FEW_CORES=1` asks for all that is for them (`xiaohu-native-core`, `few.rs`).
-    FewCoresAsked,
     Never,
 }
 
@@ -53,7 +51,6 @@ impl Part {
         let by_itself = || match self.when {
             When::Always => true,
             When::WithFew => few(),
-            When::FewCoresAsked => xiaohu_native_core::few::on(self.switch, false),
             When::Never => false,
         };
         let said = std::env::var_os(self.switch).is_some().then(|| xiaohu_native_core::switch::on(self.switch));
@@ -106,9 +103,6 @@ pub(crate) static RAY_REST: Part = Part::new("ray_rest", "XIAOHU_NATIVE_PC_RAY_R
 pub(crate) static RAY_AHEAD: Part = Part::new("ray_ahead", "XIAOHU_NATIVE_PC_RAY_AHEAD", When::Never);
 /// A worker that is not asleep yet is woken without the system ([`super::bedside`]). Meant for few processors; not by itself until a run has shown it.
 pub(crate) static WAKES: Part = Part::new("wakes", "XIAOHU_NATIVE_PC_WAKES", When::Never);
-/// Fewer workers look on for a job before they sleep, by how many fast processors there are ([`super::jobs`]). Meant for few processors; not by itself until a
-/// run has shown it.
-pub(crate) static FEW_LOOK: Part = Part::new("few_look", "XIAOHU_NATIVE_PC_FEW_LOOK", When::FewCoresAsked);
 /// Two threads the frame waits for keep their processor ([`super::one_shot`]). Meant for few processors; not by itself until a run has shown it.
 pub(crate) static KEEP_YIELD: Part = Part::new("keep_yield", "XIAOHU_NATIVE_PC_KEEP_YIELD", When::Never);
 /// Who waits for his turn in a queue lets the others run ([`super::queue_turn`]). Not by itself: measured 28 Dec 2026 together with [`LOCK_LOOP`] on 16
@@ -132,41 +126,27 @@ pub(crate) static SECOND_QUEUE: Part = Part::new("second_queue", "XIAOHU_NATIVE_
 pub(crate) static SCRIBE: Part = Part::new("scribe", "XIAOHU_NATIVE_PC_SCRIBE", When::Never);
 /// Big buffers go to the card beside the engine's threads (`render/porter.rs`).
 pub(crate) static PORTER: Part = Part::new("porter", "XIAOHU_NATIVE_PC_PORTER", When::Never);
-/// For measuring alone: held off, the library makes no pictures between and what was in them before is shown (`render/screen_generated.rs`); and pictures are
-/// made and none is shown. So one run says what each costs a frame, with all it does to the engine's own work.
-pub(crate) static FG_PASS: Part = Part::new("fg_pass", "XIAOHU_NATIVE_FG_PASS", When::Always);
-pub(crate) static FG_SHOW: Part = Part::new("fg_show", "XIAOHU_NATIVE_FG_SHOW", When::Always);
-/// The thread that shows generated pictures sleeps nearly to the end of a wait and is woken by the card, where it else yields before each picture, at a
-/// priority above the engine's threads, and asks the card again and again.
-pub(crate) static FG_SLEEPS: Part = Part::new("fg_sleeps", "XIAOHU_NATIVE_FG_SLEEPS", When::Never);
-/// Before new pictures are made the engine's queue waits for the window's only as far as that reads the ones that are written now.
-pub(crate) static FG_OWN_WAITS: Part = Part::new("fg_own_waits", "XIAOHU_NATIVE_FG_OWN_WAITS", When::Never);
 static NOTHING: Part = Part::new("nothing", "XIAOHU_NATIVE_PC_NOTHING", When::Never);
 
 /// Who waits for a lock looks before it reaches ([`super::lock_loop`]). (Bytes that a thread may stand in cannot change while the game runs.) Not by itself,
 /// for what [`QUEUE_TURN`] says.
 pub(crate) static LOCK_LOOP: Part = Part::new("lock_loop", "XIAOHU_NATIVE_PC_LOCK_LOOP", When::Never);
 
-/// Draws of a frame that are shown the same buffer share one slot of the views' ring (`render/recorder.rs`, `slot_of_cell`). Not by itself until a run has
-/// shown the same pictures.
-pub(crate) static SAME_VIEWS: Part = Part::new("same_views", "XIAOHU_NATIVE_PC_SAME_VIEWS", When::Never);
-
 /// The bounds of the particles' emitters lie in the card's memory and come back (`render/rings.rs`). (Chosen when a buffer is made.)
 pub(crate) static RINGS: Part = Part::new("rings", "XIAOHU_NATIVE_PC_RINGS", When::Never);
 
 /// Targets and depth textures are made for the value the engine says it clears them to (`render/textures.rs`). (Most are made once.)
 pub(crate) static CLEAR_VALUES: Part = Part::new("clear_values", "XIAOHU_NATIVE_PC_CLEAR_VALUES", When::Always);
-/// Short addresses nobody asks for any more go to others when less than a quarter is left (`render/space.rs`). Without it they are all given out after an hour
-/// or so of driving, and from then on views fill the ring: slow, and things are missing. (Above a quarter it does nothing.)
-pub(crate) static SECONDS_BACK: Part = Part::new("seconds_back", "XIAOHU_NATIVE_PC_SECONDS_BACK", When::Always);
+/// Short addresses nobody asks for any more go to others when few are left (`render/space.rs`). Not by itself until a run with
+/// `XIAOHU_NATIVE_PC_SECONDS_LOW=1000000` has shown the same pictures: without it constants are copied when there are none left.
+pub(crate) static SECONDS_BACK: Part = Part::new("seconds_back", "XIAOHU_NATIVE_PC_SECONDS_BACK", When::Never);
 
 /// What the processor does not know of the console's is done without an exception ([`super::console_only`]).
 pub(crate) static CONSOLE_ONLY: Part = Part::new("console_only", "XIAOHU_NATIVE_PC_CONSOLE_ONLY", When::Always);
 
 /// Those that can take turns.
-static PARTS: [&Part; 20] = [
-    &RAY_REST, &RAY_AHEAD, &WAKES, &FEW_LOOK, &KEEP_YIELD, &QUEUE_TURN, &SCRIBE, &PORTER, &EXACT_WAITS, &ONE_WAIT, &FEWER_CHANGES, &DISCARDS, &ROWS_ASKED,
-    &SECOND_QUEUE, &FG_PASS, &FG_SHOW, &FG_SLEEPS, &FG_OWN_WAITS, &SAME_VIEWS, &NOTHING,
+static PARTS: [&Part; 14] = [
+    &RAY_REST, &RAY_AHEAD, &WAKES, &KEEP_YIELD, &QUEUE_TURN, &SCRIBE, &PORTER, &EXACT_WAITS, &ONE_WAIT, &FEWER_CHANGES, &DISCARDS, &ROWS_ASKED, &SECOND_QUEUE, &NOTHING,
 ];
 
 // ---------------------------------------------------------------------------
@@ -396,9 +376,7 @@ mod tests {
 
     #[test]
     fn what_no_run_has_shown_is_not_there_by_itself() {
-        // (With few cores this one can be asked for together with others: never without a word.)
-        assert!(matches!(FEW_LOOK.when, When::FewCoresAsked));
-        for part in [&WAKES, &SAME_VIEWS, &KEEP_YIELD, &EXACT_WAITS, &DISCARDS, &ROWS_ASKED, &RINGS, &FG_SLEEPS, &FG_OWN_WAITS] {
+        for part in [&WAKES, &KEEP_YIELD, &EXACT_WAITS, &DISCARDS, &ROWS_ASKED, &RINGS, &SECONDS_BACK] {
             assert!(matches!(part.when, When::Never), "{}", part.word);
         }
     }

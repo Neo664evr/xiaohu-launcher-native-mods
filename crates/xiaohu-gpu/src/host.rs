@@ -32908,17 +32908,6 @@ fn cover_equal(decision: CoverDecision, asked: bool) -> CoverDecision {
     }
 }
 
-/// Whether cover mode scales the picture aspect-preservingly to fill the monitor instead of
-/// centring it 1:1. Automatic cover scales so a smaller resolution (such as 2560x1080 on
-/// 3440x1440) is not boxed in black on four sides; explicit `XIAOHU_FLIP_COVER=1|none` keeps
-/// 1:1 centring.
-const fn cover_scale_fit(reason: CoverReason) -> bool {
-    matches!(
-        reason,
-        CoverReason::PictureOfMonitorSize | CoverReason::DefaultFrameGenSmallerThanMonitor
-    )
-}
-
 /// Whether [`cover_equal`] is asked for: by the switch, else by the default, which leaves a window
 /// chosen in an older version alone.
 const fn cover_equal_asked(switch: Option<bool>, default: bool, choice: WindowChoice) -> bool {
@@ -34082,25 +34071,6 @@ mod oversized_generation_tests {
         );
         assert_eq!(d_budget.mode, FlipCoverMode::Off);
         assert_eq!(d_budget.reason, CoverReason::VramBudgetGuard);
-    }
-
-    #[test]
-    fn automatic_cover_scales_to_fit_while_explicit_cover_stays_one_to_one() {
-        use super::{CoverReason, FlipCoverEnv, FlipWindowedEnv, StartupWindowMode, cover_scale_fit, decide_flip_cover};
-
-        assert!(cover_scale_fit(CoverReason::PictureOfMonitorSize));
-        assert!(cover_scale_fit(CoverReason::DefaultFrameGenSmallerThanMonitor));
-        assert!(!cover_scale_fit(CoverReason::ExplicitCoverOn));
-        assert!(!cover_scale_fit(CoverReason::ExplicitCoverScalingNone));
-        let d_smaller = decide_flip_cover(
-            true,
-            StartupWindowMode::DefaultWindowed,
-            (2560, 1080),
-            Some((3440, 1440)),
-            FlipCoverEnv::Unset,
-            FlipWindowedEnv::Unset,
-        );
-        assert!(cover_scale_fit(d_smaller.reason));
     }
 }
 
@@ -39656,9 +39626,9 @@ impl Host {
             } else {
                 0
             };
-            // Automatic cover scales a smaller picture aspect-preservingly to fill the monitor;
-            // explicit XIAOHU_FLIP_COVER=1|none keeps 1:1 centring.
-            (target.0, target.1, packed, cover_scale_fit(cover_decision.reason))
+            // A present without the interface plane can be smaller than the monitor-sized
+            // picture this was decided for: it fills the screen as that one does.
+            (target.0, target.1, packed, cover_decision.reason == CoverReason::PictureOfMonitorSize)
         } else if borderless_scale_active {
             let target = borderless_match_swap_size(pic, mon_for_cover, true);
             if target != pic {

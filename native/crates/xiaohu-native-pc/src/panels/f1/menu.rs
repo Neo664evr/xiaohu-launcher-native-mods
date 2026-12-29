@@ -150,9 +150,6 @@ pub(super) struct Menu {
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
     pub(super) values: Option<std::collections::BTreeMap<String, String>>,
-    /// There is such a file, and it could not be read: `values` has only what was chosen since, and `removed` what was taken out.
-    unread: bool,
-    removed: std::collections::BTreeSet<String>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
 }
@@ -176,49 +173,15 @@ pub(super) fn value(s: &State, key: &str) -> Option<String> {
     kept.or_else(|| super::of_classic(key))
 }
 
-/// Reads the menu's own file, if that is not done. One that cannot be read just now is not written over: what is chosen meanwhile is put to what stands
-/// in it as soon as it can be.
-fn read_values(s: &mut State) {
-    if s.menu.values.is_some() && !s.menu.unread {
-        return;
-    }
-    let since = s.menu.values.take().unwrap_or_default();
-    let there = super::menu_file(&s.path);
-    s.menu.unread = there.is_err();
-    let mut values = there.unwrap_or_else(|e| {
-        tracing::warn!("menu: {} cannot be read, so nothing is written into it: {e}", super::menu_path(&s.path).display());
-        Default::default()
-    });
-    values.extend(since);
-    values.retain(|key, _| !s.menu.removed.contains(key));
-    if !s.menu.unread {
-        s.menu.removed.clear();
-    }
-    s.menu.values = Some(values);
-}
-
 /// A value of the menu's own file set (`None`: taken out) and the file written.
 pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
-    read_values(s);
     let mut v = values(s);
     match to {
-        Some(to) => {
-            s.menu.removed.remove(key);
-            v.insert(key.to_owned(), to.to_owned());
-        }
-        None => {
-            if s.menu.unread {
-                s.menu.removed.insert(key.to_owned());
-            }
-            v.remove(key);
-        }
-    }
+        Some(to) => v.insert(key.to_owned(), to.to_owned()),
+        None => v.remove(key),
+    };
     let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     s.menu.values = Some(v);
-    if s.menu.unread {
-        s.menu.note = Some("Not kept yet: another program holds the menu's file.".to_owned());
-        return;
-    }
     if let Err(e) = super::save(&super::menu_path(&s.path), &text) {
         tracing::info!("settings       menu: menu file not written ({e})");
     }
@@ -774,7 +737,9 @@ pub(super) fn open_now(s: &mut State) {
     if s.menu.open {
         return;
     }
-    read_values(s);
+    if s.menu.values.is_none() {
+        s.menu.values = Some(super::menu_values(&s.path));
+    }
     super::renew(s);
     super::look::studio::opened(s);
     s.menu.open = true;
@@ -782,15 +747,6 @@ pub(super) fn open_now(s: &mut State) {
     s.menu.swallow = None;
     if super::QUITS.swap(false, std::sync::atomic::Ordering::Relaxed) {
         super::look::ask_to_quit(s);
-    }
-}
-
-/// Something in the menu broke while it was open: it is closed, so that the player has the game back.
-pub fn close_broken() {
-    if let Some(s) = state().as_mut()
-        && s.menu.open
-    {
-        close(s);
     }
 }
 

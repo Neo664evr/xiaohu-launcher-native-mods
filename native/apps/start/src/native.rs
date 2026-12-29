@@ -273,10 +273,26 @@ fn ready(place: &Place) -> Result<Ready> {
     Ok(Ready { made_for, job, later })
 }
 
+/// Whether the caller asked not to compile before this start (`XIAOHU_NATIVE_PC_RENDER_PREPARE=0` or `later: ...`).
+fn skip_prepare(asked: Option<&str>) -> Option<String> {
+    let asked = asked?.trim();
+    if asked == "0" {
+        return Some("not before this start".to_owned());
+    }
+    asked.strip_prefix("later:").map(|why| {
+        let why = why.trim();
+        if why.is_empty() { "left to a later start".to_owned() } else { why.to_owned() }
+    })
+}
+
 /// Has the pipelines made that are missing. `None`: none is; else why some are left to a later time.
 fn pipelines(place: &Place, made_for: &str, job: &prepare::Job, course: &mut Course) -> Result<Option<String>> {
     if job.is_done() {
         return Ok(None);
+    }
+    if let Some(why) = skip_prepare(std::env::var("XIAOHU_NATIVE_PC_RENDER_PREPARE").ok().as_deref()) {
+        println!("native         pipelines are left to a later start: {why}");
+        return Ok(Some(why));
     }
     if let Some(why) = job.just_looked() {
         println!("native         the setup before this start made what it could; the rest is made when the game is closed");
@@ -293,6 +309,7 @@ fn pipelines(place: &Place, made_for: &str, job: &prepare::Job, course: &mut Cou
     }
     // (Twice where the first time finds that the programs came to harm on the disk: they are made again in between.)
     let mut skipped = String::new();
+    let mut last_why = String::new();
     for again in [true, false] {
         let mut other = job.command("native-prepare")?;
         place.around(&mut other, made_for)?;
@@ -307,6 +324,7 @@ fn pipelines(place: &Place, made_for: &str, job: &prepare::Job, course: &mut Cou
         let why = failed.unwrap_or_else(|| ended.to_string());
         println!("native         not every pipeline was made before play: {why}");
         skipped = format!("not all were made: {why}");
+        last_why = why;
         if !again || making::missing(&place.folder, made_for, &making::STEPS).is_empty() {
             break;
         }
@@ -315,20 +333,20 @@ fn pipelines(place: &Place, made_for: &str, job: &prepare::Job, course: &mut Cou
         make(&place.game, &place.folder, made_for, course)?;
         course.now += 1;
     }
+    // Never start the game silently with nothing compiled: return the failure so the launcher can ask the player.
+    if !job.has_compiled() {
+        bail!("{last_why}");
+    }
     Ok(Some(skipped))
 }
 
-/// The preload's workers as the program that compiles takes them (`XIAOHU_NATIVE_PC_RENDER_COMPILE`): for it `1` is all of the processor's threads but two,
-/// and a single one has a word. (More than [`MOST_THREADS`], or no number: as if nobody had said anything.)
-fn threads(asked: Option<&str>) -> String {
-    match asked.and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n <= MOST_THREADS) {
-        None | Some(0) => "1".to_owned(),
-        Some(1) => "one".to_owned(),
-        Some(n) => n.to_string(),
+/// The preload's workers as the program that compiles takes them, for which 1 is all of the processor's threads but two.
+fn threads(asked: Option<&str>) -> usize {
+    match asked.and_then(|n| n.trim().parse::<usize>().ok()) {
+        None | Some(0) => 1,
+        Some(n) => n.max(2),
     }
 }
-
-const MOST_THREADS: usize = 64;
 
 /// A switch as the native program reads it: the environment, then what is kept; off if neither says anything.
 fn is_on(asked: Option<&str>, kept: Option<&str>) -> bool {
@@ -435,26 +453,11 @@ fn make(game: &Path, folder: &Path, build: &str, course: &Course) -> Result<bool
     Ok(true)
 }
 
-/// Whether ray tracing is on for this run: on by default, off if `XIAOHU_NATIVE_PC_RENDER_RAYS=0`, or if `XIAOHU_NATIVE_RAY_TRACING` (else `ray_tracing` in
-/// settings) turns it off.
-fn rays_on(asked: &impl Fn(&str) -> Option<String>, kept: impl Fn(&str) -> Option<String>) -> bool {
-    if asked("XIAOHU_NATIVE_PC_RENDER_RAYS").is_some_and(|v| v.trim() == "0") {
-        return false;
-    }
-    let is_off = |text: Option<&str>| match text?.trim().to_ascii_lowercase().as_str() {
-        "off" | "0" | "false" | "no" => Some(true),
-        "" | "default" => None,
-        _ => Some(false),
-    };
-    !is_off(asked("XIAOHU_NATIVE_RAY_TRACING").as_deref()).or_else(|| is_off(kept("ray_tracing").as_deref())).unwrap_or(false)
-}
-
-/// Whether the native program will take the raw forms of the programs behind the reflections: ray tracing is on, and Ray Reconstruction and raw reflections
-/// are both on, by the environment or in the settings. (Its menu keeps them there.)
+/// Whether the native program will take the raw forms of the programs behind the reflections: Ray Reconstruction and raw reflections are both on, by the
+/// environment or in the settings. (Its menu keeps them there.)
 fn wants_raw(settings: &Path, asked: impl Fn(&str) -> Option<String>) -> bool {
     let kept = |key: &str| crate::host::setting(settings, key);
-    rays_on(&asked, kept)
-        && [("ray_reconstruction", "XIAOHU_NATIVE_RR"), ("rr_raw", "XIAOHU_NATIVE_RR_RAW")].iter().all(|(key, var)| is_on(asked(var).as_deref(), kept(key).as_deref()))
+    [("ray_reconstruction", "XIAOHU_NATIVE_RR"), ("rr_raw", "XIAOHU_NATIVE_RR_RAW")].iter().all(|(key, var)| is_on(asked(var).as_deref(), kept(key).as_deref()))
 }
 
 /// How the native program has the raw forms made if it finds them missing (`render/rr/made.rs` there): this program, the game's and what they are made
@@ -689,17 +692,12 @@ mod tests {
         assert!(!wants("ray_reconstruction = on\nrr_raw = off\n", &[]) && !wants("ray_reconstruction = off\nrr_raw = on\n", &[]));
         assert!(!wants("ray_reconstruction = default\nrr_raw = on\n", &[]) && !wants("rr_raw = on\n", &[]));
         assert!(wants("rr_raw = on\n", &[("XIAOHU_NATIVE_RR", "1")]) && !wants("ray_reconstruction = on\nrr_raw = on\n", &[("XIAOHU_NATIVE_RR_RAW", "0")]));
-        assert!(!wants("ray_tracing = off\nray_reconstruction = on\nrr_raw = on\n", &[]));
-        assert!(wants("ray_tracing = default\nray_reconstruction = on\nrr_raw = on\n", &[]));
-        assert!(wants("ray_tracing = off\nray_reconstruction = on\nrr_raw = on\n", &[("XIAOHU_NATIVE_RAY_TRACING", "hardware")]));
-        assert!(!wants("ray_tracing = hardware\nray_reconstruction = on\nrr_raw = on\n", &[("XIAOHU_NATIVE_RAY_TRACING", "off")]));
-        assert!(!wants("ray_reconstruction = on\nrr_raw = on\n", &[("XIAOHU_NATIVE_PC_RENDER_RAYS", "0")]));
         assert!(!wants("", &[]));
     }
 
     #[test]
     fn one_worker_is_not_taken_for_all_of_them() {
-        assert_eq!([None, Some(""), Some("auto"), Some("0"), Some("1"), Some(" 2 "), Some("8"), Some("64"), Some("65"), Some("-1")].map(threads), ["1", "1", "1", "1", "one", "2", "8", "64", "1", "1"]);
+        assert_eq!([None, Some(""), Some("0"), Some("1"), Some("8")].map(threads), [1, 1, 1, 2, 8]);
     }
 
     #[test]
@@ -751,5 +749,18 @@ mod tests {
         std::fs::write(at.0.join(LOG_BESIDE), "WARN one\nERROR xiaohu_native_pc::start: the game cannot start: the disk is full\n").unwrap();
         let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: the disk is full (its log: ") && why.contains("native.log"), "{why}");
+    }
+
+    #[test]
+    fn a_start_without_compiling_is_asked_explicitly() {
+        assert_eq!(skip_prepare(None), None);
+        assert_eq!(skip_prepare(Some("")), None);
+        assert_eq!(skip_prepare(Some("1")), None);
+        assert_eq!(skip_prepare(Some("0")).as_deref(), Some("not before this start"));
+        assert_eq!(skip_prepare(Some("later:")).as_deref(), Some("left to a later start"));
+        assert_eq!(
+            skip_prepare(Some("later: the player started without compiling")).as_deref(),
+            Some("the player started without compiling")
+        );
     }
 }

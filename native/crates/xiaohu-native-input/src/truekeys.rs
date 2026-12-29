@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn it_plays_unless_the_player_wants_something_else() {
         assert!(plays(None, false) && plays(Some("truekeys"), false) && plays(Some(""), false));
-        assert!(!plays(Some(" Xiaohu-Native "), false) && !plays(None, true) && !plays(Some("truekeys"), true));
+        assert!(!plays(Some(" Xiaohu Native "), false) && !plays(None, true) && !plays(Some("truekeys"), true));
     }
 
     #[test]

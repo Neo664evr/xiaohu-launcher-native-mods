@@ -188,6 +188,10 @@ fn core_reaches_scoped_only_at_known_sites() {
     }
 
     let expected_refs: Vec<(String, String)> = vec![
+        // (These read which call of `dx.op` an instruction is, no more: what is made of a program does not hang on it.)
+        ("emit/bitcode/links.rs", "let Some(code @ (4 | 5 | 87..=89 | 137 | 171 | 172)) = self.dx_code(inst) else {"),
+        ("emit/bitcode/links.rs", "Op::Call(_, args) => match (self.dx_code(i), args.as_slice()) {"),
+        ("emit/bitcode/links.rs", "Op::Call(_, args) if self.dx_code(i) == Some(131) => {"),
         ("emit/lower.rs", "alike: Option<super::alike::Alike>,"),
         ("emit/lower.rs", "own_bits: super::own_bits::OwnBits,"),
         ("emit/lower.rs", "ray_queries: HashMap<u32, rayquery::OpenQuery>,"),

@@ -22,7 +22,7 @@ pub fn begin() -> usize {
     // (Before anybody else is given an address.)
     render::space::keep_low();
     xiaohu_native_core::logging::init();
-    tracing::info!("the game's PC version, build {}", session::build_name());
+    tracing::info!("the game's PC version, build {}", option_env!("XIAOHU_NATIVE_BUILD_ID").unwrap_or("dev"));
     let why = match std::panic::catch_unwind(set_up) {
         Ok(Ok(Some(entry))) => return entry,
         // (It was started to do something for the game, and that is done.)
@@ -147,8 +147,6 @@ fn game(at: &Folders) -> Result<Game, String> {
 fn set_up() -> Result<Option<usize>, String> {
     system::after_the_one_before();
     system::process();
-    // (Where our own code finds no memory, those who only keep some give it back, as for the game's and the card's.)
-    xiaohu_native_core::refused::gives(render::promise::refused);
     let own = system::program::own().ok_or("this is not the game's PC program (`xiaohu-native-maker pc-program` makes it)")?;
     let is = own.hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     if is != title::BUILD {

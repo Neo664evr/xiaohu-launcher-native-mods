@@ -146,10 +146,6 @@ pub enum Ours {
     KeepAwake,
     /// Paused and untouched for so many seconds, the game goes at a few frames a second (0: never).
     PauseIdle,
-    /// At most so many frames a second while another window is in front (0: as many as ever).
-    BackgroundFps,
-    /// One more key that opens the menu, by Windows' number (0: none). F1 and F10 always do.
-    MenuKey,
     /// The title's render and recording threads stand as high as its job threads.
     RecordSide,
     /// Films before the world: 0 all play, 1 the first of a run is left out, 2 those that begin again as well.
@@ -200,8 +196,8 @@ impl Target {
             Target::FrameWarpReach => Some("1.9°"),
             Target::NvapiCvv => Some("off"),
             Target::FrameGeneration => Some("off"),
-            // (Whoever can on this card.)
-            Target::FrameGenerator => Some("auto"),
+            // (No other generator is in this program.)
+            Target::FrameGenerator => Some("dlss"),
             Target::UnderScreen | Target::QuickerControls | Target::NeuralForecast | Target::SharperTextures => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
@@ -283,7 +279,7 @@ impl Ours {
             Ours::PreloadWorkers => "auto",
             Ours::ScreenshotFolder => "xiaohu-native",
             Ours::SpeakerVolume => "100%",
-            Ours::Pace | Ours::PauseIdle | Ours::BackgroundFps | Ours::MenuKey | Ours::RecordSide | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch => "off",
+            Ours::Pace | Ours::PauseIdle | Ours::RecordSide | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch => "off",
         }
     }
 }
@@ -1717,24 +1713,6 @@ pub const SETTINGS: &[Setting] = &[
         &[c("off", 0.0), c("1 min", 60.0), c("5 min", 300.0)],
         When::Now,
         Some("XIAOHU_NATIVE_PAUSE_IDLE_SECS"),
-    ),
-    ours(
-        "background_fps",
-        "Frame rate in the background",
-        "While another window is in front the game makes no more frames a second than this. Back at the game it is at full speed at once.",
-        Ours::BackgroundFps,
-        &[c("off", 0.0), c("60", 60.0), c("30", 30.0), c("15", 15.0)],
-        When::Now,
-        Some("XIAOHU_NATIVE_BACKGROUND_FPS"),
-    ),
-    ours(
-        "menu_key",
-        "Extra menu key",
-        "One more key that opens these settings. F1 and F10 go on doing so.",
-        Ours::MenuKey,
-        &[c("off", 0.0), c("insert", 45.0), c("home", 36.0), c("end", 35.0), c("f11", 122.0)],
-        When::Now,
-        Some("XIAOHU_NATIVE_MENU_KEY"),
     ),
     ours(
         "record_side",

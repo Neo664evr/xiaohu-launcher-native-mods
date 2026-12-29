@@ -46,27 +46,6 @@ fn the_drive_gives_the_same_bytes() {
     }
 }
 
-/// Somebody has a file for himself for a moment: it is not one that is not there. One that is not there is not waited for.
-#[test]
-fn a_file_somebody_holds_is_waited_for() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let folder = Folder::new("held");
-    let path = folder.0.join("a.bin");
-    std::fs::write(&path, b"there").unwrap();
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-    assert!(File::open(&wide(&path), "g:\\a.bin").is_err_and(|why| is_held(&why)));
-    let ends = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        drop(held);
-    });
-    assert_eq!(open_patiently(&wide(&path), "g:\\a.bin").unwrap().bytes, 5);
-    ends.join().unwrap();
-    let began = std::time::Instant::now();
-    assert!(open_patiently(&wide(&folder.0.join("none.bin")), "g:\\none.bin").is_err());
-    assert!(began.elapsed() < Duration::from_millis(200));
-}
-
 pub(in crate::system) fn open_at(path: &Path) -> &'static GameFile {
     let there: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let name = format!("g:\\{}", path.file_name().unwrap().to_string_lossy());

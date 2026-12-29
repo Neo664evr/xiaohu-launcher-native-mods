@@ -456,27 +456,11 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: 
         xiaohu_loader::patch(mode, &stock_mode, &new_mode)?;
         // A Series S keeps the two thirds: it has no room for a scene of the output's size.
         if crate::native_scene::whole_scene_at(series_s) {
-            xiaohu_loader::patch(scale, &stock_scale, &ultrawide_scene_scale(output).to_le_bytes())?;
+            xiaohu_loader::patch(scale, &stock_scale, &1.0f32.to_le_bytes())?;
         }
         xiaohu_loader::patch(pool, &stock_pool, &new_pool)?;
     }
     Ok(())
-}
-
-/// Temporal render scale patched into the title for a native-output size on Series X:
-/// 1.0 up to 4096 pixels a side, and held within the 256-tile (4096-pixel) lighting grid
-/// beyond that so the rightmost tiles stay lit when the upscaler is off.
-fn ultrawide_scene_scale(output: (u32, u32)) -> f32 {
-    const MAX_LIT: u32 = (xiaohu_core::upscale::MAX_TILES * xiaohu_core::upscale::GRID) as u32;
-    let longest = output.0.max(output.1);
-    if longest <= MAX_LIT {
-        return 1.0;
-    }
-    let mut scale = xiaohu_core::upscale::lit_scale(output.0 as i32, output.1 as i32, 1.0) as f32;
-    while (longest as f32) * scale > MAX_LIT as f32 {
-        scale = f32::from_bits(scale.to_bits() - 1);
-    }
-    scale
 }
 
 /// Patches the Series X (`+0x247AD4A`) and Series S (`+0x247AD45`) UI memory
@@ -6262,17 +6246,5 @@ mod own_upscaler_size_tests {
             }
         });
         assert_eq!(mismatch.map(|(rva, _, _)| rva), Some(super::LETTERBOX_SITE));
-    }
-
-    #[test]
-    fn ultrawide_scene_scale_holds_outputs_past_4096_within_light_tiles() {
-        for size in [(1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440), (3840, 1600)] {
-            assert_eq!(super::ultrawide_scene_scale(size), 1.0, "{size:?}");
-        }
-        assert_eq!(super::ultrawide_scene_scale((5120, 1440)), 0.8);
-        for size in [(5120, 1440), (5120, 2160), (4097, 1440), (7680, 2160)] {
-            let s = super::ultrawide_scene_scale(size);
-            assert!((size.0.max(size.1) as f32) * s <= 4096.0, "{size:?}: s={s}");
-        }
     }
 }

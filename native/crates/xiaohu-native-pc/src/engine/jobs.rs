@@ -10,17 +10,13 @@
 //!
 //! `XIAOHU_NATIVE_PC_JOB_LOOK=<microseconds>[x<workers>]` says for how long, and how many of them at the same time; `0` leaves it as the engine has it. Several
 //! of these with commas between them take turns of [`TURN`] each, so that one run tells them apart. The log says what each of them did.
-//!
-//! Looking is the processor's time too: 7 to 14 ms of all threads together in a frame. With sixteen threads that is time nobody else wants. With twelve
-//! or fewer the threads that record and the driver's do. `XIAOHU_NATIVE_PC_FEW_LOOK=1` ([`super::parts`]) has fewer of them look on, and not as long,
-//! by how many fast processors the game has ([`fewer`]). It is not there by itself: no run has shown yet what it is worth.
 use std::arch::x86_64::{_mm_pause, _rdtsc};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::bedside;
-use super::parts::{FEW_LOOK, WAKES};
+use super::parts::WAKES;
 
 /// A call in the engine's code, and the function it is to.
 struct Call {
@@ -101,15 +97,6 @@ struct Look {
 
 const USUAL: Look = Look { micros: 30, at_once: ALL };
 const ALL: u32 = 64;
-
-/// Where the game has so many fast processors: one worker for each two cores looks on, for less than such a job takes. (How many and how long is reckoned,
-/// not measured: `XIAOHU_NATIVE_PC_JOB_LOOK=30,15x3,10x2,10x1` measures it.)
-///
-/// It goes by processors and not by cores on purpose. With two threads on a core both come to the same: 3 on six cores, 2 on four. With one thread on each a
-/// worker that looks has a core for itself, and one for each two cores would take half of the PC: there it is one on six and two on eight.
-fn fewer(fast: usize) -> Look {
-    Look { micros: 15, at_once: (fast as u32 / 4).max(1) }
-}
 
 /// So many of them can take turns, and each has so long.
 const MOST: usize = 4;
@@ -202,8 +189,6 @@ static FRAMES: [Frames; MOST + 1] = [const { Frames::new() }; MOST + 1];
 
 struct State {
     looks: Vec<Look>,
-    /// The second of the two is for as long as [`FEW_LOOK`] works.
-    by_part: bool,
     /// Of the processor's clock, in a microsecond.
     ticks: u64,
     base: usize,
@@ -233,7 +218,7 @@ impl State {
             std::hint::spin_loop();
         }
         let ticks = (ticks() - from) as f64 / (at.elapsed().as_secs_f64() * 1e6);
-        State { looks, by_part: false, ticks: ticks.max(1.0) as u64, base, now: AtomicUsize::new(LOADING), since: Mutex::new((at, Vec::new())), looking: Alone(AtomicU32::new(0)) }
+        State { looks, ticks: ticks.max(1.0) as u64, base, now: AtomicUsize::new(LOADING), since: Mutex::new((at, Vec::new())), looking: Alone(AtomicU32::new(0)) }
     }
 
     fn look(&self, turn: usize) -> Look {
@@ -269,25 +254,11 @@ impl State {
                 return;
             }
         }
-        if self.by_part {
-            return self.goes_by(turn, FEW_LOOK.works());
-        }
         let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
         if turn == LOADING || since.0.elapsed() >= TURN {
             self.settle(&mut since);
             since.0 = Instant::now();
             self.now.store(if turn == LOADING { 0 } else { (turn + 1) % self.looks.len() }, Relaxed);
-        }
-    }
-
-    /// From the turn that is on to the one with fewer that look, or without.
-    fn goes_by(&self, turn: usize, few: bool) {
-        let next = usize::from(few);
-        if next != turn {
-            let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
-            self.settle(&mut since);
-            since.0 = Instant::now();
-            self.now.store(next, Relaxed);
         }
     }
 
@@ -379,9 +350,7 @@ unsafe fn look_on(state: &State, look: Look, pool: &Pool, take: Take, count: imp
         return 0;
     }
     let mut found = 0;
-    // (Where all may, nobody asks how many do, and the count is a line of the processor's cache that all workers write to.)
-    let counted = look.at_once < ALL;
-    if !counted || state.looking.0.fetch_add(1, Relaxed) < look.at_once {
+    if state.looking.0.fetch_add(1, Relaxed) < look.at_once {
         // SAFETY: the engine's own, or none.
         let second = unsafe { pool.second.as_ref() };
         let (begun, most) = (ticks(), u64::from(look.micros) * state.ticks);
@@ -406,9 +375,7 @@ unsafe fn look_on(state: &State, look: Look, pool: &Pool, take: Take, count: imp
         count(if found != 0 { What::Found } else { What::Nothing }, 1);
         count(What::Looked, gone);
     }
-    if counted {
-        state.looking.0.fetch_sub(1, Relaxed);
-    }
+    state.looking.0.fetch_sub(1, Relaxed);
     found
 }
 
@@ -453,24 +420,14 @@ unsafe extern "system" fn wake(event: usize) -> i32 {
 /// See [`super::install`].
 pub(super) unsafe fn install(base: usize) -> Result<(), String> {
     let asked = std::env::var("XIAOHU_NATIVE_PC_JOB_LOOK").ok();
-    let looks = asked.as_deref().and_then(looks);
-    let by_part = FEW_LOOK.wanted();
-    if by_part && looks.is_some() {
-        FEW_LOOK.is_not("XIAOHU_NATIVE_PC_JOB_LOOK says how they look on");
-    }
-    let by_part = by_part && looks.is_none();
-    let mut looks = looks.unwrap_or_else(|| {
+    let looks = asked.as_deref().and_then(looks).unwrap_or_else(|| {
         if let Some(asked) = &asked {
             tracing::warn!("the engine: XIAOHU_NATIVE_PC_JOB_LOOK={asked} says nothing: microseconds[xworkers], up to {MOST} of them");
         }
         vec![USUAL]
     });
-    if by_part {
-        looks.push(fewer(xiaohu_native_core::processors::fast()));
-        FEW_LOOK.is_there("fewer of its workers look on before they sleep");
-    }
     tracing::info!("the engine: its workers look on before they sleep: {looks:?}");
-    let _ = STATE.set(State { by_part, ..State::new(base, looks) });
+    let _ = STATE.set(State::new(base, looks));
     for (call, ours, engines) in [(&ASKS, next as *const () as usize, &TAKE), (&SLEEPS, sleep as *const () as usize, &SLEEP), (&WOKEN_AT, wake as *const () as usize, &WAKE)] {
         engines.store(base + call.to, Release);
         // SAFETY: by contract; the bytes are compared, and ours take and give what the engine's do.
@@ -505,23 +462,6 @@ mod tests {
         assert_eq!(looks("50x4, 0,20x13"), Some(vec![look(50, 4), look(0, ALL), look(20, 13)]));
         for not in ["", "x4", "30x", "a", "30,", "1001", "1,2,3,4,5"] {
             assert_eq!(looks(not), None, "{not}");
-        }
-    }
-
-    #[test]
-    fn with_few_processors_few_look_on() {
-        // Four, six and eight cores with two threads each; then four, six and eight with one.
-        assert_eq!([8, 12, 16, 4, 6, 8].map(|fast| fewer(fast).at_once), [2, 3, 4, 1, 1, 2]);
-        assert_eq!(fewer(1), Look { micros: 15, at_once: 1 });
-    }
-
-    #[test]
-    fn a_part_that_turns_has_a_count_of_its_own() {
-        let state = State { by_part: true, ..State::new(0, vec![USUAL, fewer(12)]) };
-        assert_eq!((state.now.load(Relaxed), state.look(LOADING)), (LOADING, USUAL));
-        for (few, looks) in [(true, fewer(12)), (true, fewer(12)), (false, USUAL), (true, fewer(12))] {
-            state.goes_by(state.now.load(Relaxed), few);
-            assert_eq!(state.look(state.now.load(Relaxed)), looks);
         }
     }
 

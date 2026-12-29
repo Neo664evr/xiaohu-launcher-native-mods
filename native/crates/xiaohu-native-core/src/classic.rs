@@ -483,6 +483,12 @@ fn older(lines: &mut BTreeMap<String, String>) {
 
 /// What Classic has for Native: the Play page's words, the text of its `settings.ini` and that of `victory-settings.txt`.
 pub fn translate(play: &str, ini: &str, lines: &str) -> Classic {
+    translate_for(play, ini, lines, crate::cards::any())
+}
+
+/// `any`: every card is let in ([`crate::cards`]). NVIDIA's do not come first then, so where Classic has a number, which stays behind here, the card the
+/// launcher names counts: it looked at the same cards and asks the player about that one.
+fn translate_for(play: &str, ini: &str, lines: &str, any: bool) -> Classic {
     let (play, ini, mut lines) = (pairs(play), ini_entries(ini), lines_of(lines));
     older(&mut lines);
     let mut out = Classic::default();
@@ -506,7 +512,13 @@ pub fn translate(play: &str, ini: &str, lines: &str) -> Classic {
                         out.by_mode.insert(name.to_owned());
                     }
                 }
-                Some(Means::OnlyInClassic) => out.only_there.push(format!("{} = {said}", row.id)),
+                Some(Means::OnlyInClassic) => {
+                    out.only_there.push(format!("{} = {said}", row.id));
+                    let named = play.get(row.id).filter(|_| any && row.id == "env_adapter").and_then(|word| means(values, word));
+                    if let Some(Means::Word(word)) = named {
+                        out.give(to, name, word);
+                    }
+                }
                 Some(Means::Unset) if !row.unset.is_empty() => by_itself.push(row),
                 _ => {}
             }
@@ -877,6 +889,11 @@ mod tests {
         assert_eq!(drawn_with(""), (None, 0));
         // The launcher names NVIDIA's card where nobody else names one.
         assert_eq!(translate("env_adapter=NVIDIA GeForce RTX 4060 Laptop GPU", "", "").setting("adapter"), Some("NVIDIA GeForce RTX 4060 Laptop GPU"));
+        // With every card let in it is the launcher's behind a number of Classic's, and behind no name.
+        let launchers = |line: &str, any: bool| translate_for("env_adapter=AMD Radeon RX 7800 XT", "", line, any).setting("adapter").map(str::to_owned);
+        assert_eq!(launchers("XIAOHU_ADAPTER=#2", true).as_deref(), Some("AMD Radeon RX 7800 XT"));
+        assert_eq!(launchers("XIAOHU_ADAPTER=#2", false), None);
+        assert_eq!([launchers("XIAOHU_ADAPTER=4060", true).as_deref(), launchers("", true).as_deref()], [Some("4060"), Some("AMD Radeon RX 7800 XT")]);
         // A number set for Native itself counts, as the player sees the cards numbered in its menu.
         assert_eq!([card_place(&cards, "#1"), card_place(&cards, "#2")], [Some(0), Some(1)]);
     }

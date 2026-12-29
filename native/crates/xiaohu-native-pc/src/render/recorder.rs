@@ -26,6 +26,7 @@ use windows::core::Interface;
 
 use super::ends::Ends;
 use super::engine::{self, Engine, Pipe, Roots, at, block};
+use super::card::Radeon;
 use super::fast::{Map, Rows};
 use super::kept::Kept;
 use super::clock;
@@ -44,14 +45,14 @@ use super::scribe::{self, Desk};
 use super::slow;
 use super::space::{Space, Wants};
 use super::targets::Targets;
-use super::room_left::{Limit, Short};
+use super::room_left::Limit;
 use super::textures::{self, Shape, Tex, Textures};
 use super::waits::{COPY_DEST, RESOLVE_DEST, Wait};
 use super::work;
 use super::decode::BufferView;
-use super::views::{asked_for, BLOCK, Blocks, Mapped, NULL, RawView, SYSTEM, TITLE, Views, WORDS, short_word};
+use super::views::{BLOCK, Blocks, Mapped, NULL, RawView, SYSTEM, TITLE, Views, WORDS, short_word};
 use crate::d3d::err;
-use crate::engine::parts::{DISCARDS, EXACT_WAITS, ONE_WAIT, SAME_VIEWS};
+use crate::engine::parts::{DISCARDS, EXACT_WAITS, ONE_WAIT};
 use crate::title::get;
 
 /// A piece of the tables' buffer a recorder writes words and constants to.
@@ -163,10 +164,6 @@ pub(crate) trait Lists: Send + Sync {
     fn still(&self, f: &mut dyn FnMut()) -> Result<(), [usize; 2]>;
     /// Whether the card is through with every list that was begun before `when`, and none of those is still being recorded.
     fn through(&self, when: Instant) -> bool;
-    /// When a list was begun, as [`Self::through`] has it. (To the tick: whoever waits for a list that is his own waits in vain.)
-    fn since(&self, _: &Open) -> Instant {
-        Instant::now()
-    }
 }
 
 /// Everything recorders share.
@@ -178,8 +175,6 @@ pub(crate) struct Renderer {
     pub(crate) views: Arc<Views>,
     /// Pieces of the tables' buffer behind the persistent words.
     pieces: Blocks,
-    /// Frames that waited for blocks at their end.
-    short: Short,
     pub(crate) programs: Programs,
     pub(crate) lists: Arc<dyn Lists>,
     pub(crate) ends: Ends,
@@ -297,21 +292,11 @@ impl Renderer {
         }));
         let (of, all) = (Arc::downgrade(&views), lists.clone());
         textures.on_want_of_room(Box::new(move |these| {
-            let (due, mut old) = (super::reset::is_due(), None);
-            let still = all.still(&mut || {
+            all.still(&mut || {
                 if let Some(views) = of.upgrade() {
                     views.let_go_of(these);
                 }
-                if due.is_some() {
-                    old = Some(super::reset::takes());
-                }
-            });
-            match (old, due) {
-                (Some(old), _) => old.goes(),
-                (None, Some(began)) => super::reset::again(began),
-                (None, None) => {}
-            }
-            still
+            })
         }));
         Ok(Renderer {
             signatures: [
@@ -320,8 +305,7 @@ impl Renderer {
                 signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12)?,
                 signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, 12)?,
             ],
-            pieces: Blocks::new((views.tables.bytes - WORDS) / PIECE, asked_for("XIAOHU_NATIVE_PC_TABLE_PIECES")),
-            short: Short::default(),
+            pieces: Blocks::new((views.tables.bytes - WORDS) / PIECE),
             nothing: Mapped::new(device, NOTHING)?,
             kept: Kept::new(space.clone()),
             rays: Rays::new(device, space.mapper())?,
@@ -447,25 +431,15 @@ impl Renderer {
     pub(crate) fn frame(&self) {
         super::card::look();
         rr::frame();
-        // (In this order: see [`Blocks::frame`]. They go by the card alone, whether the frame counts or not.)
-        let through = |when| self.lists.through(when);
-        let taken = [&self.pieces, &self.views.blocks].map(Blocks::taken);
-        self.ends.ended();
-        self.pieces.frame(taken[0], through);
-        self.views.blocks.frame(taken[1], through);
-        /// So long a frame waits at the most: longer than the card has several of them, and no game that stands.
-        const LONGEST: Duration = Duration::from_millis(100);
-        let held = [&self.pieces, &self.views.blocks].iter().filter_map(|b| b.makes_room(LONGEST, through)).max();
-        self.short.frame(Instant::now(), held, self.space.counts.no_second.load(Relaxed));
-        if !self.ends.frame(Instant::now(), through) {
+        if !self.ends.frame(Instant::now(), |when| self.lists.through(when)) {
             return;
         }
+        self.pieces.frame();
         self.kept.frame();
         self.uploads.frame();
         self.space.frame();
         self.textures.frame();
         super::ngx_memory::frame();
-        self.views.hangs.store(self.ends.hangs(), Relaxed);
         self.views.frame();
         self.rays.frame();
     }
@@ -483,19 +457,12 @@ impl Renderer {
             Limit::new("pipelines", states.made.saturating_sub(states.gone), 0, self.programs.pipelines.most() as u64).may_be_full(),
         ];
         let mut counts = vec![
-            ("second_addresses_asked_lately", self.space.seconds_lately()),
             ("second_addresses_back", n(&self.space.counts.second_back)),
-            ("second_addresses_longest_us", n(&self.space.counts.second_longest)),
             ("without_a_second_address", n(&self.space.counts.no_second)),
             ("constants_copied", self.kept.numbers().0),
             ("pieces_waited", n(&self.pieces.waited)),
             ("pieces_longest_us", n(&self.pieces.longest)),
             ("pieces_over", n(&self.pieces.over)),
-            ("draws_left_out_for_room", n(&self.short.left_out[0])),
-            ("computing_left_out_for_room", n(&self.short.left_out[1])),
-            ("frames_that_waited_for_room", n(&self.short.frames)),
-            ("the_longest_of_them_us", n(&self.short.longest)),
-            ("views_shared", n(&self.short.shared)),
         ];
         self.views.limits(&mut all, &mut counts);
         (all, counts)
@@ -577,16 +544,6 @@ pub(crate) enum Work {
 /// The pixel program that draws the lit windows of buildings far away.
 const FAR_WINDOWS: u64 = 0xa09d_cf11_2c93_45a7;
 
-/// The program that finds out which of them are to be seen. Whatever comes behind it waits for it: not only the draw above reads what it wrote.
-const WHICH_WINDOWS: u64 = 0xa1f6_cdf8_8749_60a9;
-
-/// Two programs that gather light along rays. On AMD's cards under Windows the game stood still at the first of them on the way into the world unless each had
-/// a wait in front and behind (our classic engine's `rt_gather_barrier`).
-const GATHERS: [u64; 2] = [0x3592_426e_3e91_42d8, 0xb58e_b3ca_6ee4_6427];
-
-/// The plants of fields, whose mesh program writes where the next draw's does: an RX 7900 XT was lost when several did so at once.
-const FIELD_PLANTS: u64 = 0xb092_3317_5cb8_6373;
-
 /// The programs that weigh the picture for the exposure, with depth and without: they add up how many pixels are how bright, and read the sums. The dispatch
 /// in front of the first (`d511f57ab09c0a90`) empties the counts, and the engine says no wait between the two; what it says between the sums and their
 /// reader names reads alone. A card that runs two of them at once finds nothing in the counts, the exposure rises to its end, and the picture is
@@ -599,9 +556,7 @@ const WEIGH: [u64; 4] = [0x214c_ae4f_6e1e_f745, 0xe622_b718_b6d9_b057, 0xbf7d_40
 pub(super) fn at_the_same_place(layouts: [u32; 2], access: [u32; 2]) -> bool {
     // (`COMMON`, `UNORDERED_ACCESS`, `COPY_DEST`, `RESOLVE_DEST`, and the console's own for a picture that is shown. The engine has no others that anybody
     // writes in: its states become 0, 2 to 11, 19, 31 and `UNDEFINED`, `+0x4dbffb0`; 19 is the graphics queue's own for reading.)
-    // (A target or depth that stays one has no change of layout at all: then only the engine's own words order what is drawn on both sides.)
-    let stays = layouts[0] == layouts[1] && matches!(layouts[0], 2 | 4);
-    stays || matches!(layouts[0], 0 | 3 | 8 | 10 | 31) || matches!(layouts[1], 0 | 8 | 10 | 31) || access[1] & NOTHING_DONE == 0 && access[1] & (COPY_DEST | RESOLVE_DEST) != 0
+    matches!(layouts[0], 0 | 3 | 8 | 10 | 31) || matches!(layouts[1], 0 | 8 | 10 | 31) || access[1] & NOTHING_DONE == 0 && access[1] & (COPY_DEST | RESOLVE_DEST) != 0
 }
 
 /// `D3D12_BARRIER_ACCESS_NO_ACCESS`.
@@ -612,6 +567,37 @@ const NOTHING_DONE: u32 = 0x8000_0000;
 /// flash at night). Found by BUZZARDGTA, the wait by Obuk0: NOTICE#04 0.9.0 (`NOTICE#02-gpu`, #4360), GPL-3.0-or-later.
 fn waits_for_windows(pixel: Option<u64>, work: Work) -> bool {
     pixel == Some(FAR_WINDOWS) && matches!(work, Work::Indirect { .. })
+}
+
+/// The mesh program of the pieces of plants a car throws up in the fields. Each of its draws writes memory that the next one may write, and the engine says no
+/// wait between them: an RX 7900 XT is reported to stop for good where several run at once.
+const FIELD_PLANTS: u64 = 0xb092_3317_5cb8_6373;
+
+/// Whether each draw of mesh program `mesh` waits for those before it. (RX 7000 cards with AMD's own driver, under Windows. No other draw waits, and the
+/// picture is the same. `asked`: `XIAOHU_NATIVE_RADEON_PLANTS`.)
+fn in_turn(mesh: Option<u64>, card: Option<Radeon>, wine: bool, asked: bool) -> bool {
+    mesh == Some(FIELD_PLANTS) && card == Some(Radeon::Rdna3) && !wine && asked
+}
+
+/// The same on this card for [`FIELD_PLANTS`]: asked once, for it is asked at every draw.
+fn plants_in_turn() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| in_turn(Some(FIELD_PLANTS), super::card::radeon(), crate::panels::on_wine(), crate::system::ram::on("XIAOHU_NATIVE_RADEON_PLANTS")))
+}
+
+/// Two programs that gather light along rays. Radeons are reported to stop at the first of them on the way into the world unless all that was written in front of
+/// each and by each is waited for. (Our classic engine has the same on such cards by itself: `XIAOHU_RT_GATHER_BARRIER`.)
+const GATHERS: [u64; 2] = [0x3592_426e_3e91_42d8, 0xb58e_b3ca_6ee4_6427];
+
+/// Whether the dispatch of `program` waits in front and behind. (`wanted`: AMD's own driver, under Windows, and not `XIAOHU_NATIVE_RADEON_GATHERS=0`.)
+fn gathers(program: Option<u64>, wanted: bool) -> bool {
+    wanted && program.is_some_and(|p| GATHERS.contains(&p))
+}
+
+/// The same on this card, asked once.
+fn gathers_in_turn() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::filling::amds_compiler() && crate::system::ram::on("XIAOHU_NATIVE_RADEON_GATHERS"))
 }
 
 /// Where a table's entry leads.
@@ -763,12 +749,9 @@ pub(crate) struct Recorder {
     object: usize,
     program: Option<(usize, Arc<Program>)>,
     /// Recent programs by API object, so alternating pipelines need no lookup each time (cleared between segments).
-    /// Each has its place by [`program_place`]; the one in use is not among them.
-    program_cache: [Option<(usize, Arc<Program>)>; 64],
+    program_cache: [Option<(usize, Arc<Program>)>; 16],
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
     copies: Rows,
-    /// The slots of the ring that show buffers of this frame, by what they show ([`SAME_VIEWS`]).
-    same: Rows,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
     /// The frame in which the piece and the block of the ring were taken.
@@ -777,18 +760,9 @@ pub(crate) struct Recorder {
     beside: Map<(u64, u32), (u64, u64)>,
     /// Queries that have begun in this list.
     asking: Vec<Asking>,
-    /// Mesh draws of this list that may be under way ([`super::drain`]).
-    meshes: u32,
     /// Our piece of the tables' buffer and our block of the ring, and what is used of them.
     piece: (u64, u64),
     ring: (u64, u32),
-    /// The recorder's number, whether something of what is put together found no room ([`Self::had_room`]), and whether that is for what may not be left out.
-    seat: u64,
-    no_room: bool,
-    must: bool,
-    /// When the list was opened, and when the first one was that this segment has sent ([`Self::mine`]).
-    began: Instant,
-    first: Option<Instant>,
     /// What builds of structures work in.
     bench: Option<structures::Bench>,
     /// The picture the engine lays the light under skin over right now ([`rr`]).
@@ -797,15 +771,6 @@ pub(crate) struct Recorder {
     last_view: Option<(u64, BufferView)>,
     /// Words gathered for a table before they are copied into the tables' buffer.
     word_scratch: Vec<u32>,
-}
-
-/// Where the program of an object is kept in [`Recorder::program_cache`]. (`XIAOHU_NATIVE_PC_MORE_PROGRAMS=0`: in 16 places, as before.)
-#[inline]
-fn program_place(object: usize) -> usize {
-    static MORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let bits = if *MORE.get_or_init(|| crate::system::ram::on("XIAOHU_NATIVE_PC_MORE_PROGRAMS")) { 6 } else { 4 };
-    // (The objects lie at even steps: the upper bits of a product spread these too.)
-    object.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (usize::BITS - bits)
 }
 
 /// Reads a `T` of the context.
@@ -834,9 +799,6 @@ mod structures;
 pub(crate) mod estimate;
 use estimate::{Estimate, Role};
 
-/// Recorders made so far.
-static SEATS: AtomicU64 = AtomicU64::new(0);
-
 impl Recorder {
     /// `compute_queue`: the context records for a compute queue.
     pub(crate) fn new(r: Arc<Renderer>, ctx: usize, compute_queue: bool, inbox: Arc<Inbox>) -> Result<Recorder, String> {
@@ -855,7 +817,8 @@ impl Recorder {
             inbox,
             said: Vec::new(),
             worked: false,
-            tracker: Tracker::default(),
+            // (NVIDIA's lists there have the same words as ever: nothing of theirs changes with this.)
+            tracker: Tracker::of(compute_queue && super::card::radeon().is_some()),
             tally: Tally::default(),
             sets: Default::default(),
             tables: Default::default(),
@@ -869,19 +832,12 @@ impl Recorder {
             program: None,
             program_cache: std::array::from_fn(|_| None),
             copies: Rows::default(),
-            same: Rows::default(),
-            seat: SEATS.fetch_add(1, Relaxed),
-            no_room: false,
-            must: false,
             went: 0,
             frame: 0,
             beside: Map::default(),
             asking: Vec::new(),
-            meshes: super::drain::UNKNOWN,
             piece: (0, PIECE),
             ring: (0, BLOCK),
-            began: Instant::now(),
-            first: None,
             bench: None,
             skin: None,
             last_view: None,
@@ -905,6 +861,11 @@ impl Recorder {
     #[inline]
     pub(super) fn mark(&mut self, kind: u64, name: impl Fn() -> String) {
         self.crumb(&name);
+        self.timed(kind, name);
+    }
+
+    /// The same for the card's time alone.
+    fn timed(&mut self, kind: u64, name: impl Fn() -> String) {
         // (Asked once: another thread switches it on, and its marks go to the list itself.)
         if let Some(clock) = clock::running() {
             self.written();
@@ -916,11 +877,12 @@ impl Recorder {
 
     /// Says of what comes next what it is, for when the card stops at it ([`crash`]).
     #[inline]
-    pub(super) fn crumb(&mut self, name: impl Fn() -> String) {
-        if crash::on()
-            && let Some(open) = &mut self.open
-        {
-            crash::mark(open, name());
+    pub(super) fn crumb(&mut self, name: impl FnOnce() -> String) {
+        if crash::on() && self.open.is_some() {
+            let list = self.list();
+            if let Some(open) = &mut self.open {
+                crash::mark(open, &list, name());
+            }
         }
     }
 
@@ -1005,7 +967,6 @@ impl Recorder {
         }
         match r.lists.open(self.compute_queue) {
             Ok(mut open) => {
-                self.began = r.lists.since(&open);
                 self.number = listing::number();
                 open.name = self.number;
                 // SAFETY: a fresh list of ours; heaps that live as long as we do.
@@ -1013,7 +974,6 @@ impl Recorder {
                 work::begins(&open);
                 self.scribe = scribe::take(&open.list);
                 self.open = Some(open);
-                self.meshes = super::drain::UNKNOWN;
             }
             Err(why) => {
                 r.why(&why);
@@ -1034,7 +994,6 @@ impl Recorder {
         if self.frame != frame {
             (self.frame, self.piece.1, self.ring.1) = (frame, PIECE, BLOCK);
             self.copies.clear();
-            self.same.clear();
         }
         if std::mem::replace(&mut self.went, r.views.went()) != self.went {
             self.copies.clear();
@@ -1044,7 +1003,7 @@ impl Recorder {
         // seen. On the graphics queue every list of a call is one of ours ([`super::submit`]) and ends with a wait for everything, for everything
         // ([`Tracker::leave`]): a second one in front of the next finds nothing to do. Not so on a compute queue, where rows for the processor are
         // copied behind that wait ([`Self::end`]), nor while lists are written down, which copies there too.
-        if self.compute_queue { self.tracker.enter_of_compute() } else { self.tracker.enter(ONE_WAIT.on() && !listing::on()) }
+        self.tracker.enter(!self.compute_queue && ONE_WAIT.on() && !listing::on());
         true
     }
 
@@ -1098,16 +1057,12 @@ impl Recorder {
             // SAFETY: a list of ours, recorded on this thread.
             if let Err(e) = unsafe { open.list.Close() } {
                 r.why(&format!("a list that does not close: {e}"));
-                if self.compute_queue {
-                    crate::engine::threads_async::stops("a list for a compute queue did not close");
-                }
                 r.lists.waste(open);
                 return;
             }
             self.tally.lists += 1;
             crash::sent(&mut open);
             r.lists.send(open, self.token);
-            self.first.get_or_insert(self.began);
         } else {
             self.tracker.forget();
             self.tally.wasted += 1;
@@ -1153,7 +1108,6 @@ impl Recorder {
     /// The engine's segment ended: what it said of textures is said anew.
     pub(crate) fn segment(&mut self) {
         self.end();
-        self.first = None;
         self.tracker.segment();
         // (Between two segments a recorder keeps no texture alive.)
         self.bound.clear();
@@ -1224,9 +1178,7 @@ impl Recorder {
                 Said::First { object, range, written } => self.first_use(object, range, written),
                 Said::Texture { sync, access, layouts, object, sub, anew } => {
                     let known = self.texture_barrier(layouts, object, sub);
-                    // (`UNDEFINED`: what was in it before, or what is in it from here on, is nothing. Without that word it may still be wanted.)
-                    let nothing = |layout: u32| layout == u32::MAX;
-                    if (anew && nothing(layouts[0]) && layouts[1] == WRITTEN || layouts[0] == WRITTEN && nothing(layouts[1])) && DISCARDS.on() {
+                    if anew && layouts[1] == WRITTEN && DISCARDS.on() {
                         self.written_anew(object, sub);
                     }
                     // What a copy or shaders wrote, without a change of our layout to wait for it.
@@ -1358,14 +1310,11 @@ impl Recorder {
             if waits_for_windows(self.hashes()[2], work) {
                 self.tracker.memory();
             }
-            if self.exact() && super::card::radeon() == Some(super::card::Radeon::Rdna3) && self.program.as_ref().and_then(|(_, p)| p.mesh()) == Some(FIELD_PLANTS) {
-                self.tracker.wait(Wait::DRAWS_IN_TURN);
+            if plants_in_turn() && self.program.as_ref().and_then(|(_, p)| p.mesh()) == Some(FIELD_PLANTS) {
+                self.tracker.memory();
             }
             self.tracker.emit_said(&list);
-            if matches!(work, Work::Groups { .. } | Work::Indirect { kind: 3, .. }) {
-                let programs = self.program.as_ref().map_or([None; 3], |(_, p)| p.drawing());
-                super::drain::before(&list, &mut self.meshes, programs);
-            }
+            self.crumb_draw();
             let counted = if listing::on() { listing::count(&list) } else { None };
             let mut drawn = true;
             let began = slow::begins();
@@ -1416,27 +1365,6 @@ impl Recorder {
             let record = self.cell(usize::from(pipe != Pipe::Graphics), i, entry).record;
             if record == 0 { None } else { self.r.views.read(record) }
         }
-    }
-
-    /// The textures the dispatch that was just put together may write, by their numbers. What it takes by a place in the view heap counts too: whether it reads
-    /// or writes there only it knows. `None`: that cannot be said, so it may be any.
-    ///
-    /// # Safety
-    /// As [`Self::says`].
-    unsafe fn written_by(&mut self, pipe: Pipe, plan: &Plan) -> Option<Vec<u32>> {
-        // (The table over the whole heap some of NVIDIA's forms have is for reading alone, `rootsig.rs`: nothing is written by way of it.)
-        let views = plan.stages.iter().flat_map(|s| &s.uavs).flat_map(|run| &run.views).map(|(_, v)| (v.slot, v.entry));
-        let mut these = Vec::new();
-        for (slot, entry) in views.chain(plan.slot_entries.iter().copied()) {
-            // SAFETY: the caller's.
-            match unsafe { self.says(pipe, slot, entry) } {
-                Some(Says::Unordered { resource, .. } | Says::Shader { resource, .. }) => these.extend(self.r.textures.get(resource.object).map(|t| t.id)),
-                Some(Says::Constant { .. }) => {}
-                // (Memory without an object, or nothing that can be read.)
-                Some(Says::Placed { .. }) | None => return None,
-            }
-        }
-        Some(these)
     }
 
     /// The bytes such an entry shows, whatever its kind: the title's address, and how many.
@@ -1517,7 +1445,13 @@ impl Recorder {
             let program: usize = ctx!(self, at::PROGRAM);
             // (A program whose pipeline the engine has not made yet has another number there.)
             let object = if program == 0 || get::<u64>(program + 0x50) & 0x300_0000_0000_0000 == 0x200_0000_0000_0000 { 0 } else { get::<usize>(program + 0x120) };
-            let made = self.program_of(object).and_then(|p| r.programs.ready(p, false));
+            let made = self.program_of(object).and_then(|p| {
+                let made = r.programs.ready(p, false);
+                if made.is_none() {
+                    r.programs.passed_over(p, r.space.frames());
+                }
+                made
+            });
             let Some(made) = made else {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 r.counts.not_made_compute.fetch_add(u64::from(object == 0), Relaxed);
@@ -1525,9 +1459,9 @@ impl Recorder {
                 return;
             };
             let list = self.list();
-            if clock::running().is_some() || crash::on() {
-                let names = self.program.as_ref().map(|(_, p)| format!("{} {}", p.names(), p.title)).unwrap_or_default();
-                self.mark(object as u64, || names.trim_end().to_owned());
+            if clock::running().is_some() {
+                let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
+                self.timed(object as u64, || names.clone());
             }
             if !self.arguments(&list, pipe, made, 0) {
                 r.counts.left_out.fetch_add(1, Relaxed);
@@ -1538,14 +1472,9 @@ impl Recorder {
                 // (For everything whatever the switch says: Intel's driver for Windows is known to let a narrower one through.)
                 self.tracker.memory();
             }
-            let gathers = self.exact() && super::card::is_amds() && !crate::panels::on_wine() && self.hashes()[0].is_some_and(|p| GATHERS.contains(&p));
+            let gathers = gathers(self.hashes()[0], gathers_in_turn());
             if gathers {
-                self.tracker.wait(Wait::IN_TURN);
-            }
-            // (Only lists for a compute queue ever owe something.)
-            if self.tracker.owes() {
-                let these = self.written_by(pipe, &made.plan);
-                self.tracker.writes(these.as_deref());
+                self.tracker.memory();
             }
             self.tracker.emit_said(&list);
             let role = self.role();
@@ -1555,6 +1484,11 @@ impl Recorder {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (no rays)", None, None, None);
                 return;
+            }
+            // (Behind the barriers: see `crumb_draw`.)
+            if crash::on() {
+                let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
+                self.crumb(|| names);
             }
             let began = slow::begins();
             match indirect {
@@ -1567,10 +1501,7 @@ impl Recorder {
             }
             slow::is_over(began, || format!("to dispatch {} ({pipe:?}, {indirect:x?})", made.past()));
             if gathers {
-                self.tracker.wait(Wait::IN_TURN);
-            }
-            if self.exact() && self.hashes()[0] == Some(WHICH_WINDOWS) {
-                self.tracker.wait(Wait::WRITTEN_BY_ONE);
+                self.tracker.memory();
             }
             if many::OURS.counts() {
                 let program = self.program.as_ref().map(|(_, p)| p);
@@ -1599,12 +1530,17 @@ impl Recorder {
         }
     }
 
-    /// The work of a draw begins: into these targets, and by these programs if that is asked for.
-    fn mark_draw(&mut self) {
-        if crash::on() {
+    /// What the card is at when it comes to this draw. (Behind the barriers in front of it, and only for one that is really recorded: a mark before them would
+    /// say that the card had begun it while it still waits for the one before.)
+    fn crumb_draw(&mut self) {
+        if crash::draws(&(self.number, self.targets_of)) {
             let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
             self.crumb(|| format!("draw {names}"));
         }
+    }
+
+    /// The work of a draw begins: into these targets, and by these programs if that is asked for.
+    fn mark_draw(&mut self) {
         let clock = clock::running();
         if clock.is_some() {
             self.written();
@@ -1613,16 +1549,13 @@ impl Recorder {
             && let Some(open) = &mut self.open
         {
             let mut kind = DefaultHasher::new();
-            let by_program = clock::wanted() > 1;
+            let by_program = clock::by_program();
+            (self.targets_of, by_program.then_some(self.object)).hash(&mut kind);
             let (bound, program) = (&self.bound, &self.program);
-            // (Into the same targets go things and what is seen through, and all that comes behind the picture. The name is that of the first of its kind.)
-            let purpose = program.as_ref().map(|(_, p)| p.purpose);
-            (self.targets_of, purpose, by_program.then_some(self.object)).hash(&mut kind);
             clock.mark(open, kind.finish() | 1 << 63, || {
                 let to: Vec<String> = bound.iter().map(|b| b.says()).collect();
-                let names = program.as_ref().filter(|_| by_program).map(|(_, p)| p.names() + " ").unwrap_or_default();
-                let title = program.as_ref().map_or("", |(_, p)| p.title);
-                format!("draws {names}{title}{}to [{}]", if title.is_empty() { "" } else { " " }, to.join(" "))
+                let names = program.as_ref().filter(|_| by_program).map(|(_, p)| p.names()).unwrap_or_default();
+                format!("draws {names} to [{}]", to.join(" "))
             });
         }
     }
@@ -1837,15 +1770,18 @@ impl Recorder {
         {
             return Some(of(p));
         }
-        // (The one at hand and the one in use change places. To count them would be to write to a line of the processor's cache that all threads that record
-        // want, twice for each draw with another program.)
-        let known = self.program_cache[program_place(object)].take_if(|(o, _)| *o == object);
-        match known.or_else(|| Some((object, self.r.programs.of(object)?))) {
-            Some(next) => {
-                if let Some(last) = self.program.replace(next) {
-                    let place = program_place(last.0);
-                    self.program_cache[place] = Some(last);
-                }
+        let slot = (object >> 4 ^ object >> 9 ^ object >> 14) & (self.program_cache.len() - 1);
+        if let Some((o, p)) = &self.program_cache[slot]
+            && *o == object
+        {
+            let p = p.clone();
+            self.program = Some((object, p));
+            return Some(of(&self.program.as_ref()?.1));
+        }
+        match self.r.programs.of(object) {
+            Some(p) => {
+                self.program_cache[slot] = Some((object, p.clone()));
+                self.program = Some((object, p));
                 Some(of(&self.program.as_ref()?.1))
             }
             None => {
@@ -2071,10 +2007,13 @@ impl Recorder {
             self.r.why("a draw or dispatch without the engine's layout");
             return false;
         };
-        self.puts_together(n == 1);
         for i in 0..4 {
             // SAFETY: the caller's.
             unsafe { self.table(pipe, n, i, &roots) };
+        }
+        // SAFETY: the caller's; the tables are up to date.
+        if unsafe { self.asks_too_early(n, &roots, &made.plan) } {
+            return false;
         }
         // SAFETY: objects that live as long as the pipelines do; a list of ours.
         unsafe {
@@ -2112,39 +2051,7 @@ impl Recorder {
             // SAFETY: the caller's.
             unsafe { self.stage(list, pipe, n, &roots, plan, stage_no as u32, stage, quad) };
         }
-        self.had_room()
-    }
-
-    /// Something begins that asks [`Self::had_room`] at its end. `must`: it may not be left out ([`Blocks::take`]).
-    pub(super) fn puts_together(&mut self, must: bool) {
-        self.must = must;
-        // (Somebody only looked something up meanwhile, and there was no room for what goes with that: no reason to leave this out.)
-        if self.no_room {
-            self.lets_go();
-        }
-    }
-
-    /// Whether all that was put together since then lies where only this recorder writes and lists may read. If not, what it is for has to be left out, and
-    /// nothing of it is used again: the next draw looks everything up anew, as at a list's beginning.
-    pub(super) fn had_room(&mut self) -> bool {
-        if !self.no_room {
-            return true;
-        }
-        self.r.short.left_out[usize::from(self.must)].fetch_add(1, Relaxed);
-        self.lets_go();
-        false
-    }
-
-    /// Nothing that was looked up is used again. (The tables' entries neither: they name slots, and somebody may ask for one before the next draw.)
-    #[cold]
-    fn lets_go(&mut self) {
-        self.no_room = false;
-        self.sets = Default::default();
-        self.beside.clear();
-        self.copies.clear();
-        self.same.clear();
-        self.tables.iter_mut().flatten().for_each(Table::none);
-        (self.piece.1, self.ring.1) = (PIECE, BLOCK);
+        true
     }
 
     #[inline]
@@ -2377,23 +2284,7 @@ impl Recorder {
         if c.slot != NONE {
             return c.slot;
         }
-        // (A buffer another draw of this frame was shown already: its slot does for this one too.)
-        let same = self.last_view.filter(|(record, _)| *record == c.record && SAME_VIEWS.on()).map(|(_, v)| v.row(self.r.space.va(v.address)));
-        if let Some(slot) = same.and_then(|row| self.same.get(&row)) {
-            self.last_view = None;
-            self.r.short.shared.fetch_add(1, Relaxed);
-            if let Some(cell) = self.tables[n][i].cells.get_mut(entry as usize) {
-                cell.slot = slot;
-                if cell.va == 0 {
-                    cell.va = self.r.views.va(slot);
-                }
-            }
-            return slot;
-        }
         let slot = self.ring_slots(1);
-        if let Some(row) = same {
-            self.same.insert(&row, slot);
-        }
         // SAFETY: the engine's record of this draw.
         unsafe {
             match if c.record != 0 && c.va != 0 { Views::constants_at(c.record) } else { None } {
@@ -2497,20 +2388,11 @@ impl Recorder {
         Some(found)
     }
 
-    /// Since when lists are held up by this one, if one is open: from the first of the segment on. (Those sent before it lie in the engine's list, which goes
-    /// to the card only once this thread is through with the segment. To wait for them is to wait for oneself.)
-    fn mine(&self) -> Option<Instant> {
-        self.open.is_some().then_some(self.first.unwrap_or(self.began))
-    }
-
     /// `count` slots of the ring in a row.
     fn ring_slots(&mut self, count: u32) -> u32 {
         debug_assert!(count <= BLOCK);
         if self.ring.1 + count > BLOCK {
-            let blocks = &self.r.views.blocks;
-            let block = blocks.take(self.must, self.mine(), |when| self.r.lists.through(when));
-            self.no_room |= block.is_none();
-            self.ring = (block.unwrap_or_else(|| blocks.waste(self.seat)), 0);
+            self.ring = (self.r.views.blocks.take(|when| self.r.lists.through(when)), 0);
         }
         let slot = Views::ring_slot(self.ring.0, self.ring.1);
         self.ring.1 += count;
@@ -2522,9 +2404,7 @@ impl Recorder {
         debug_assert!(bytes <= PIECE);
         let mut at = self.piece.1.next_multiple_of(align);
         if at + bytes > PIECE {
-            let piece = self.r.pieces.take(self.must, self.mine(), |when| self.r.lists.through(when));
-            self.no_room |= piece.is_none();
-            self.piece.0 = WORDS + piece.unwrap_or_else(|| self.r.pieces.waste(self.seat)) * PIECE;
+            self.piece.0 = WORDS + self.r.pieces.take(|when| self.r.lists.through(when)) * PIECE;
             at = 0;
         }
         self.piece.1 = at + bytes;
@@ -2681,7 +2561,7 @@ impl Recorder {
                 self.set(list, n, v.param, Kind::Shader, if va == 0 { nothing } else { va & !15 });
             }
             for v in &stage.structures {
-                let at = roots.table_at(v.slot).map_or(0, |i| self.structure_of(n, i, v.entry));
+                let at = roots.table_at(v.slot).map_or(r.rays.of_no_table(), |i| self.structure_of(n, i, v.entry));
                 self.set(list, n, v.param, Kind::Shader, at);
                 if let Some(param) = v.places {
                     let places = r.rays.beside(at).map_or(nothing, |place| r.rays.pool() + place);

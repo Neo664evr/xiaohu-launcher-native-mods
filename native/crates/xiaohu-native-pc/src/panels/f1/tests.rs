@@ -47,33 +47,7 @@ fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
     assert_eq!([0, 1, 2].map(|kept| shows(None, kept)), ["auto", "xiaohu-native", "streamline"]);
 }
 
-/// A virus scanner or OneDrive has the menu's own file for itself while a row is changed: the other rows stay.
-#[test]
-fn a_menu_file_that_cannot_be_read_is_not_written_over() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let folder = std::env::temp_dir().join(format!("xiaohu-native-menu-held-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("settings.ini");
-    let file = menu_path(&path);
-    std::fs::write(&file, "console = series-s\nlanguage = de\n").unwrap();
-    let mut s = State { file: file::File::parse(""), path: path.clone(), opts: Vec::new(), menu: menu::Menu::default(), live: true };
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
-    menu::set_value(&mut s, "see", Some("30"));
-    assert_eq!(menu::value(&s, "see").as_deref(), Some("30"), "it counts all the same");
-    // What is taken out meanwhile stays out, though it stands in the file.
-    menu::set_value(&mut s, "language", None);
-    drop(held);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "console = series-s\nlanguage = de\n");
-    // The next change has all of it.
-    menu::set_value(&mut s, "text", Some("large"));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "console = series-s\nsee = 30\ntext = large\n");
-    // Without a file there is nothing to lose.
-    std::fs::remove_file(&file).unwrap();
-    assert!(menu_file(&path).unwrap().is_empty());
-    std::fs::remove_dir_all(&folder).unwrap();
-}
-
-/// Nothing chosen is whoever can.
+/// Nothing chosen is DLSS here, and nothing else.
 #[test]
 fn who_generates_frames_is_in_the_simple_view() {
     use super::look::simple;
@@ -96,7 +70,7 @@ fn the_frame_generator_by_itself_is_named() {
     i18n::initialize(Some("en"));
     let opt = |key| Opt { def: SETTINGS.iter().find(|def| def.key == key).unwrap(), wanted: None, running: None, title: None, classic: None, env: None, ready: true };
     let text = opt("frame_generator").display_text(None).to_lowercase();
-    assert!(text.contains("auto") && !text.contains("dlss"), "{text}");
+    assert!(text.contains("dlss") && !text.contains("fsr"), "{text}");
     assert!(opt("upscaler").display_text(None).to_lowercase().contains("fsr"));
     assert_eq!(opt("frame_generation").def.target.layer_default(), Some("off"));
 }
@@ -232,7 +206,6 @@ fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
 /// (The menu and its settings are there once in a program, so all of it is one test.)
 #[test]
 fn the_menu_opens_changes_what_it_shows_and_closes() {
-    let _alone = crate::panels::lock(&crate::panels::ALONE);
     let folder = std::env::temp_dir().join(format!("xiaohu-native-menu-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
@@ -390,15 +363,9 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let german = SETTINGS[language].choices.iter().position(|c| c.text == "de");
     menu::change(state().as_mut().unwrap(), language, german);
     assert_eq!(i18n::language(), "de");
-    // (The pause menu's entries and what is said of achievements speak it too.)
-    let entry = crate::achievements::text("achievements.pause_quit_entry");
-    let label = crate::achievements::pause::quit_label();
-    assert_eq!((entry.as_str(), label.as_str()), ("Spiel beenden", "Spiel beenden"));
     assert!(std::fs::read_to_string(folder.join("menu_style.ini")).unwrap().contains("language = de"));
     let english = SETTINGS[language].choices.iter().position(|c| c.text == "en");
     menu::change(state().as_mut().unwrap(), language, english);
-    assert_ne!(crate::achievements::text("achievements.pause_quit_entry"), "Spiel beenden");
-    assert_ne!(crate::achievements::pause::quit_label(), "Spiel beenden");
 
     assert!(!press(TOGGLE) && !menu_open() && overlay::painted((output[0], output[1])).is_none());
     // (That the menu is closed is known to the window too.)

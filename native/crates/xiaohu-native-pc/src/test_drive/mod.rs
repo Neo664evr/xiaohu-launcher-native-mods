@@ -47,13 +47,11 @@ struct Asked {
     scene: String,
     plan: Plan,
     sky: SkyPlan,
-    /// The title draws its small map in the game that is loaded, and is waited for until it does.
-    map: bool,
 }
 
 /// A scene's name, then `,name=value` as often as wanted, a later one before an earlier one: `heading` (degrees), `start` (a point), `route` (points
 /// `x/y/z+x/y/z+...`), `way` (`slide`), `seat` (`foot`), `speed` (m/s), `after`, `stand` and `for` (seconds), `time` (`HH:MM`), `clock` (`stop`, `run`),
-/// `weather`, `map` (`no`: the loaded game has no small map, so nobody waits for it). Classic's grammar without its cars, weapons and slow motion.
+/// `weather`. Classic's grammar without its cars, weapons and slow motion.
 fn parse(text: &str) -> Result<Asked, String> {
     let (name, more) = text.trim().split_once(',').map_or((text.trim(), None), |(name, more)| (name.trim(), Some(more)));
     let line = scenes::line(name).ok_or_else(|| format!("no scene '{name}', there are {}", scenes::NAMES.join(", ")))?;
@@ -65,7 +63,7 @@ fn parse(text: &str) -> Result<Asked, String> {
         "stay" => Where::Stay,
         points => way(points)?,
     };
-    let (mut sky, mut map) = (SkyPlan::default(), true);
+    let mut sky = SkyPlan::default();
     let mut plan = Plan {
         to,
         start: None,
@@ -112,13 +110,6 @@ fn parse(text: &str) -> Result<Asked, String> {
                 }
             }
             "weather" => sky.weather = Some(Weather::parse(value).ok_or_else(wrong)?),
-            "map" => {
-                map = match value {
-                    "yes" => true,
-                    "no" => false,
-                    _ => return Err(wrong()),
-                }
-            }
             "speed" => plan.speed = number(5.0, 80.0)?,
             "after" => plan.after = Duration::from_secs_f32(number(1.0, 600.0)?),
             "stand" => plan.stand = Duration::from_secs_f32(number(0.0, 600.0)?),
@@ -133,7 +124,7 @@ fn parse(text: &str) -> Result<Asked, String> {
     if plan.to != Where::Stay && (plan.driver || plan.seat != Seat::Foot) {
         return Err("Native goes on foot only: add seat=foot, for both engines".into());
     }
-    Ok(Asked { scene: name.to_owned(), plan, sky, map })
+    Ok(Asked { scene: name.to_owned(), plan, sky })
 }
 
 /// Points `x/y/z+x/y/z+...`, two at least.
@@ -309,7 +300,7 @@ pub(crate) unsafe fn install(base: usize) {
     let var = |name: &str| std::env::var(name).ok();
     meter::begins();
     shots::begins();
-    let Asked { scene, plan, sky, map } = match asked(var) {
+    let Asked { scene, plan, sky } = match asked(var) {
         None => return,
         Some(Err(why)) => return tracing::warn!("test drive: REFUSED ({SCENE}): {why}"),
         Some(Ok(asked)) => asked,
@@ -330,7 +321,7 @@ pub(crate) unsafe fn install(base: usize) {
     tracing::warn!("test drive: {scene}: {plan:?}, {sky:?}; no game save is written in this run");
     NO_SAVES.store(true, Relaxed);
     let _ = RUNNING.set(Mutex::new(Running {
-        title: Title { base, map },
+        title: Title { base },
         course: Course::new(plan),
         scene: Scene { name: scene, sky: Sky::new(sky), said: false, idled: 0 },
         began: Instant::now(),
@@ -351,7 +342,6 @@ mod tests {
     fn a_scene_of_the_bench_is_read_as_classic_reads_it() {
         let day = parse("city-day,seat=foot,for=150").unwrap();
         assert_eq!((day.scene.as_str(), day.plan.driver, day.plan.seat), ("city-day", false, Seat::Foot));
-        assert!(day.map && !parse("city-day,seat=foot,map=no").unwrap().map && parse("city-day,seat=foot,map=2").is_err());
         assert_eq!((day.plan.speed, day.plan.stand.as_secs(), day.plan.after.as_secs(), day.plan.lasts.as_secs()), (12.0, 25, 12, 150));
         assert_eq!(day.plan.start, Some([-778.9, -192.2, 2.0]));
         assert_eq!((day.sky.time, day.sky.runs), (Some((12, 0)), false));

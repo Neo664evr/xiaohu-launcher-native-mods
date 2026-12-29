@@ -45,14 +45,6 @@ unsafe impl Send for Kept {}
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept { pass: None, between: None, left: Vec::new() });
 
-/// All there are, for [`super::takes`].
-pub(super) fn takes() -> Vec<ID3D12Resource> {
-    let all = crate::render::reset::at_once(&KEPT, |kept| {
-        kept.between.take().into_iter().chain(kept.left.drain(..).map(|(_, old)| old)).flat_map(|b| b.textures).collect::<Vec<_>>()
-    });
-    all.unwrap_or_default()
-}
-
 /// Whether fog is ready behind a program with this sum: how many places further its textures are.
 pub(super) fn after(hash: u64) -> Option<u32> {
     REBUILT.iter().find(|(of, _)| *of == hash).map(|(_, moved)| *moved)

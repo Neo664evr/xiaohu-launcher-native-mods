@@ -15,10 +15,6 @@
 //!   be seen in what it says. So everything is waited for wherever a list of the engine's ends inside ours (`Recorder::goes_on`), and in the place of each
 //!   "nothing before"; "nothing behind" waits for nothing, for whoever comes behind it does one of the two or is the end of our list.
 //! * Every list of ours ends with a wait for everything, and the layouts of textures ([`super::layouts`]) change with barriers of their own.
-//! * Drivers have faults of their own there ([`Waits::write`]). NVIDIA's lets copies and draws with arguments of the card's past a wait that names no access
-//!   behind it, and one such wait spoils the others of its call: then it is for everything. Others do not empty the caches of what reads arguments,
-//!   indices and the source of a copy for a wait for everything: what the engine says of those goes along with it. Both are our classic engine's findings, the first
-//!   shown on a card (`title_barriers_on_card.rs` there).
 //! * Where the engine itself forgets one, it is added by name (`recorder.rs`: the exposure's histogram, the windows far away). There may be more that nobody
 //!   has seen yet, for with a wait for everything they do not show. That is why the exact form is not the usual one.
 use windows::Win32::Graphics::Direct3D12::*;
@@ -121,26 +117,6 @@ impl Wait {
     /// Behind a copy, for whatever comes. (The copy read and wrote; what comes may do either.)
     pub(crate) const COPIED: Wait = Wait { sync: [COPY, ALL], access: [COPY_DEST | COPY_SOURCE, COMMON] };
 
-    /// Behind a dispatch, for whatever comes.
-    pub(crate) const WRITTEN_BY_ONE: Wait = Wait { sync: [COMPUTE, ALL], access: [WRITTEN, COMMON] };
-
-    /// From one dispatch to the next that writes in the same place.
-    pub(crate) const IN_TURN: Wait = Wait { sync: [COMPUTE; 2], access: [WRITTEN; 2] };
-
-    /// The same from draw to draw.
-    pub(crate) const DRAWS_IN_TURN: Wait = Wait { sync: [VERTEX | PIXEL; 2], access: [WRITTEN; 2] };
-
-    /// NVIDIA's driver may let a copy or the card's own arguments past it.
-    fn is_weak(&self) -> bool {
-        self.access == [COMMON; 2] && self.sync != [ALL; 2] || self.access[1] == COMMON && self.sync[1] & (ALL | COPY) == COPY
-    }
-
-    /// For what reads beside the shaders' caches: arguments, indices, the source of a copy.
-    fn is_for_readers(&self) -> bool {
-        const THEIRS: u32 = NUMBERS | INDICES | COPY_SOURCE;
-        self.access[1] != COMMON && self.access[1] & THEIRS != 0
-    }
-
     /// What a barrier of the engine's has the card wait for. `None`: for nothing.
     pub(crate) fn said(sync: [u32; 2], access: [u32; 2]) -> Option<Wait> {
         // (Several put into one: "no access" beside others adds nothing to them.)
@@ -230,23 +206,12 @@ impl Wait {
     }
 }
 
-/// Whose driver it is, as far as that makes a difference to waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Maker {
-    Nvidia,
-    Other,
-}
-
-/// The waits in front of the next command. Each covers what no other does. And those said in the meantime for readers beside the shaders' caches, which may
-/// have to go along with one that covers them.
+/// The waits in front of the next command. Each covers what no other does.
 #[derive(Default)]
-pub(crate) struct Waits(Vec<Wait>, Vec<Wait>);
+pub(crate) struct Waits(Vec<Wait>);
 
 impl Waits {
     pub(crate) fn add(&mut self, w: Wait) {
-        if w.is_for_readers() && !self.1.contains(&w) {
-            self.1.push(w);
-        }
         if self.0.iter().any(|o| o.covers(&w)) {
             return;
         }
@@ -272,22 +237,12 @@ impl Waits {
 
     pub(crate) fn clear(&mut self) {
         self.0.clear();
-        self.1.clear();
     }
 
-    /// For [`super::layouts`]: as Direct3D takes them, and as this card's driver heeds them.
+    /// For [`super::layouts`]: as Direct3D takes them.
     pub(super) fn write(&self, to: &mut Vec<D3D12_GLOBAL_BARRIER>) {
         to.clear();
-        to.extend(self.for_card(if super::card::is_nvidias() { Maker::Nvidia } else { Maker::Other }).map(|w| w.api()));
-    }
-
-    fn for_card(&self, maker: Maker) -> impl Iterator<Item = Wait> + '_ {
-        // (What waits for a draw's or a copy's own reading, or for anything.)
-        const LATE: u32 = ALL | COPY | INDIRECT;
-        let whole = maker == Maker::Nvidia && self.0.iter().any(Wait::is_weak) && self.0.iter().any(|w| w.sync[1] & LATE != 0);
-        let theirs = self.1.iter().filter(move |&w| maker == Maker::Other && !self.0.iter().any(|o| o.is_for_readers() && o.covers(w)));
-        let own = if whole { std::slice::from_ref(&Wait::FULL) } else { &self.0[..] };
-        own.iter().chain(theirs).copied()
+        to.extend(self.0.iter().map(Wait::api));
     }
 }
 
@@ -362,49 +317,6 @@ mod tests {
             assert_eq!((before.sync[0], before.access[0]), (stage | shader, access | READ));
             let behind = said(COMPUTE, stage, WRITTEN, access).unwrap();
             assert_eq!((behind.sync[1], behind.access[1]), (stage | shader, access | READ));
-        }
-    }
-
-    #[test]
-    fn nvidias_driver_gets_one_for_everything_where_it_would_let_a_copy_past() {
-        let of = |all: &[Wait], maker| {
-            let mut waits = Waits::default();
-            all.iter().for_each(|w| waits.add(*w));
-            waits.for_card(maker).collect::<Vec<_>>()
-        };
-        let to_a_copy = Wait { sync: [COMPUTE, COPY], access: [WRITTEN, COMMON] };
-        let (right, nameless) = (Wait { sync: [COMPUTE, COPY], access: [WRITTEN, COPY_SOURCE] }, Wait { sync: [TARGETS, PIXEL], access: [COMMON; 2] });
-        let arguments = Wait { sync: [COMPUTE, INDIRECT | COMPUTE], access: [WRITTEN, NUMBERS | READ] };
-        // One that names nothing behind it, and one that spoils the others of its call.
-        for all in [&[to_a_copy][..], &[right, nameless], &[arguments, nameless]] {
-            assert_eq!(of(all, Maker::Nvidia), [Wait::FULL], "{all:?}");
-            assert_eq!(of(all, Maker::Other), all, "{all:?}");
-        }
-        // Shaders wait behind each of them, and what is named is heeded.
-        for all in [&[nameless][..], &[right], &[arguments, right], &[Wait::FULL], &[]] {
-            assert_eq!(of(all, Maker::Nvidia), all, "{all:?}");
-        }
-    }
-
-    #[test]
-    fn who_reads_beside_the_caches_is_told_so_beside_a_wait_for_everything() {
-        let arguments = Wait { sync: [COMPUTE, INDIRECT | COMPUTE], access: [WRITTEN, NUMBERS | READ] };
-        let mut waits = Waits::default();
-        waits.add(arguments);
-        assert_eq!(waits.for_card(Maker::Other).collect::<Vec<_>>(), [arguments], "once");
-        waits.all();
-        waits.add(arguments);
-        assert_eq!(waits.for_card(Maker::Other).collect::<Vec<_>>(), [Wait::FULL, arguments]);
-        assert_eq!(waits.for_card(Maker::Nvidia).collect::<Vec<_>>(), [Wait::FULL]);
-        waits.clear();
-        waits.all();
-        assert_eq!(waits.for_card(Maker::Other).collect::<Vec<_>>(), [Wait::FULL], "that was another place");
-    }
-
-    #[test]
-    fn our_own_waits_are_such_as_direct3d_takes() {
-        for w in [Wait::WRITTEN_BY_ONE, Wait::IN_TURN, Wait::DRAWS_IN_TURN, Wait::COPIED, Wait::FULL] {
-            assert!(w.goes_together() && (0..2).all(|i| valid(w.sync[i], w.access[i])), "{w:?}");
         }
     }
 

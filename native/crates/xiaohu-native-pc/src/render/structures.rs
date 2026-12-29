@@ -162,6 +162,36 @@ impl Recorder {
         }
     }
 
+    /// Whether a program of `plan` names a structure that was never built, on a card that must not begin a ray for it then
+    /// ([`Rays::waits_for_the_first_build`]). It is counted as in [`Self::structure_of`], which is not asked for it any more.
+    ///
+    /// # Safety
+    /// As [`Recorder::begin`]; the tables are up to date.
+    pub(super) unsafe fn asks_too_early(&mut self, n: usize, roots: &Roots, plan: &Plan) -> bool {
+        let r = self.shared();
+        if !r.rays.waits_for_the_first_build() {
+            return false;
+        }
+        for v in plan.stages.iter().flat_map(|stage| &stage.structures) {
+            let Some(i) = roots.table_at(v.slot) else { continue };
+            // SAFETY: the caller's.
+            let Some(at) = (unsafe { self.structure_named(n, i, v.entry) }) else { continue };
+            if matches!(r.rays.at(at), Some((_, None))) {
+                r.rays.counts.early.fetch_add(1, Relaxed);
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        "PC renderer: {} is left out, for the structure for rays at {at:#x} was not built yet; so is every pass before a first build \
+                         (XIAOHU_NATIVE_RADEON_UNBUILT=0: they run)",
+                        self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default()
+                    );
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     /// The address in the record there, whether something is built at it or not.
     ///
     /// # Safety
@@ -182,7 +212,6 @@ impl Recorder {
                 return;
             }
             self.barriers();
-            self.puts_together(true);
             let r = self.shared();
             let mut batch = Batch::default();
             for job in jobs {
@@ -243,7 +272,7 @@ impl Recorder {
     fn on_card(&self, address: u64, len: u64) -> u64 {
         let space = &self.shared().space;
         let address = space.title_address(address);
-        if address != 0 && (!space.backed(address, len) || space.is_copy(address, len)) && pieces::around(address as usize).is_none() {
+        if address != 0 && !space.backed(address, len) && pieces::around(address as usize).is_none() {
             // (Streamed memory, and its buffer is gone: see [`Space::copy_for_now`](super::super::space::Space::copy_for_now).)
             if let Err(why) = space.copy_for_now(address, len) {
                 self.shared().why_of("a ray structure's input is gone", || why.clone());
@@ -347,9 +376,6 @@ impl Recorder {
                 0
             } else {
                 let (at, to) = self.room(48, 16);
-                if !self.had_room() {
-                    return Err("no room for where a geometry lies".into());
-                }
                 // SAFETY: room for them.
                 unsafe { to.cast::<[f32; 12]>().write_unaligned(rows) };
                 r.views.tables.va + at

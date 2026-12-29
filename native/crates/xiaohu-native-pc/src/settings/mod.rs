@@ -12,7 +12,7 @@ pub(crate) mod by_screen;
 mod classic;
 mod controller;
 mod file;
-pub(crate) mod shape;
+mod shape;
 
 pub use classic::begin as begin_with_classics;
 pub(crate) use classic::{Held, console_instead, held, is_small};
@@ -156,17 +156,6 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Ours(Ours::Pace) if text.parse::<u32>().is_ok() => text.parse().ok().filter(|n| (0.0..=64.0).contains(n)),
         Target::Ours(Ours::PreloadWorkers) if text.parse::<u32>().is_ok() => text.parse().ok().filter(|n| (0.0..=64.0).contains(n)),
         Target::Ours(Ours::PauseIdle) if text.parse::<u32>().is_ok() => text.parse().ok(),
-        // (Any rate somebody can still see something at; words like "on" must not turn into 1 FPS.)
-        Target::Ours(Ours::BackgroundFps) => match word.as_str() {
-            "off" | "false" | "no" => Some(0.0),
-            _ => text.parse::<u32>().ok().map(f64::from).filter(|&n| n == 0.0 || (5.0..=240.0).contains(&n)),
-        },
-        Target::Light(Light::Rays) => match (choice(of, text).flatten(), word.as_str()) {
-            (Some(i), _) => Some(of.choices[i].value),
-            (None, "off" | "false" | "no") => Some(0.0),
-            (None, "on" | "true" | "yes") => Some(1.0),
-            _ => None,
-        },
         Target::Light(Light::Estimate | Light::Neutral | Light::Reflections | Light::Air | Light::Mirror) if text.parse::<f64>().is_ok() => {
             text.parse().ok().filter(|n| (0.0..=16.0).contains(n))
         }
@@ -193,8 +182,8 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         },
         _ => match (choice(of, text).flatten(), word.as_str()) {
             (Some(i), _) => Some(of.choices[i].value),
-            (None, "off" | "false" | "no") => of.choices.iter().any(|c| c.value == 0.0).then_some(0.0),
-            (None, "on" | "true" | "yes") => of.choices.iter().find(|c| c.text.eq_ignore_ascii_case("on")).map(|c| c.value),
+            (None, "off" | "false" | "no") => Some(0.0),
+            (None, "on" | "true" | "yes") => Some(1.0),
             _ => None,
         },
     }
@@ -251,9 +240,14 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     }
     let by_card = |o: &Opt| (o.def.key == RAYS && of_classic.setting(RAYS) == Some(xiaohu_native_core::classic::BY_RAYS)) || o.by_mode;
     // (Which card draws may stand in either file, so what goes by the card comes last.)
-    if opts.iter().any(by_card) {
+    // (Without Classic's files nobody says anything of rays, and the title has them on. No Radeon has been tried with them.)
+    let unsaid = xiaohu_native_core::cards::any() && of_classic.setting(RAYS).is_none();
+    if unsaid || opts.iter().any(by_card) {
         let chosen = opts.iter().find(|o| o.def.target == Target::Ours(Ours::Adapter)).and_then(Opt::value);
-        within(&mut opts, by_card, classic::drawing(chosen, &crate::render::cards_to_choose()));
+        let cards = crate::render::cards_to_choose();
+        let card = classic::drawing(chosen, &cards);
+        let radeon = unsaid && card.is_some_and(|(name, _)| name.to_ascii_lowercase().contains("radeon"));
+        within(&mut opts, |o| by_card(o) || (radeon && o.def.key == RAYS), card);
     }
     opts
 }
@@ -398,12 +392,6 @@ struct Around {
 
 static AROUND: OnceLock<Around> = OnceLock::new();
 
-/// The screen the window opens on and whether the drawing card is small, once [`load`] has run.
-pub(crate) fn screen_and_small() -> (Option<(u32, u32)>, bool) {
-    let around = AROUND.get().copied().unwrap_or_default();
-    (around.screen, around.small_card)
-}
-
 /// For the process that only compiles, before it opens the card: tells of the one option without which the card may not do there though it does in the
 /// game. Writes nothing.
 pub fn of_the_card(path: &Path) {
@@ -462,32 +450,6 @@ fn watched_start(path: &Path) -> bool {
     let Some(left) = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u32>().ok()) else { return false };
     // (If it can't go, no start is one: it would never end.)
     std::fs::remove_file(&path).is_ok() && left > 0
-}
-
-/// Beside the settings: the version with which the card was lost while the title's compute ran beside its draws (`engine/threads_async.rs`).
-fn beside_draws(path: &Path) -> PathBuf {
-    path.with_file_name("lost-beside.txt")
-}
-
-const VERSION: &str = include_str!("../../../../../VERSION");
-
-/// The card's device is gone, and that compute had queues of its own: it stays off by itself as long as the version is this one. (The program ends now.)
-pub(crate) fn lost_beside_draws() {
-    let Some(path) = STATE.try_lock().ok().and_then(|s| s.as_ref().map(|s| beside_draws(&s.path))) else { return };
-    match std::fs::write(&path, VERSION.trim()) {
-        Ok(()) => tracing::warn!("settings: the card was lost while the game's compute ran beside its draws: with this version it does not by itself any more (XIAOHU_NATIVE_SECOND_QUEUE=1: all the same)"),
-        Err(e) => tracing::warn!("settings: the next start does not know what the card was lost with: {e}"),
-    }
-}
-
-/// Whether that was so in an earlier run of this version.
-pub(crate) fn was_lost_beside_draws() -> bool {
-    state().as_ref().is_some_and(|s| lost_with(&beside_draws(&s.path), VERSION))
-}
-
-/// Whether the file names this version. (It stays until another version is lost with it: it counts for its own alone.)
-fn lost_with(file: &Path, version: &str) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|text| !text.trim().is_empty() && text.trim() == version.trim())
 }
 
 /// Turns off what the last run lost the card with, in the file too: which, and what to say of it.
@@ -583,8 +545,6 @@ fn tell_ours(what: Ours, value: Option<f64>) {
         Ours::DarkTitle => crate::system::comfort::dark_title(value.filter(|&v| v < 2.0).map(|v| v != 0.0)),
         Ours::KeepAwake => crate::system::comfort::keep_awake(value != Some(0.0)),
         Ours::PauseIdle => crate::render::idle::set(Duration::from_secs(value.unwrap_or(0.0) as u64)),
-        Ours::BackgroundFps => crate::render::frames::limit_behind(value.map_or(0, |v| v as u32)),
-        Ours::MenuKey => crate::panels::set_menu_key(value.map_or(0, |v| v as u8)),
         Ours::RecordSide => crate::system::hold_render_threads(value == Some(1.0)),
         Ours::SkipIntro => crate::system::skip_films(value.unwrap_or(0.0) as u8),
         Ours::SkipStart => xiaohu_native_input::answer_start_screen(value == Some(1.0)),
@@ -644,7 +604,6 @@ fn chosen_at(opts: &[Opt], around: Around) -> Option<(shape::Shape, Option<Strin
         (Some(size), _) => size_of(size),
         // (The smaller console's own size, and enough for a small card.)
         (None, Some((w, h))) if small || around.small_card => shape::listed((w.min(1920), h.min(1080))),
-        (None, Some(screen)) if aspect.is_none() => shape::offered_non_16_9(screen).unwrap_or_else(|| shape::listed(screen)),
         (None, Some(screen)) => shape::listed(screen),
         (None, None) if aspect.is_some_and(|aspect| aspect > 0.0) => if small { (1920, 1080) } else { (2560, 1440) },
         (None, None) => return None,
@@ -1487,24 +1446,6 @@ mod tests {
         assert_eq!((rate.value(), rate.text(144.0), rate.text(40.0)), (Some(144.0), "144".into(), "40".into()));
     }
 
-    /// (`#2`, a screen or a card by its number, was read as the beginning of a comment.)
-    #[test]
-    fn every_choice_is_read_again_as_it_was_kept() {
-        for def in SETTINGS {
-            for (i, c) in def.choices.iter().enumerate() {
-                let mut kept = file::File::parse(&file::default_text());
-                kept.set(def.key, c.text, file::section(def.page));
-                let kept = kept.text();
-                assert_eq!(opt(&mut opts(&kept), def.key).pick, Some(i), "{} = {}", def.key, c.text);
-            }
-        }
-        let monitor = |line: &str| opt(&mut opts(line), "monitor").value();
-        assert_eq!(monitor("monitor = #2 # the left one\n"), Some(2.0));
-        assert_eq!(monitor("monitor = default # 2\n"), None);
-        // (So whoever writes it by hand may leave the sign out.)
-        assert_eq!(monitor("monitor = 2\n"), Some(2.0));
-    }
-
     #[test]
     fn a_variable_may_say_it_in_its_own_words() {
         let all = [
@@ -1540,20 +1481,6 @@ mod tests {
             ("pace", "auto", Some(-1.0)),
             ("pace", "8", Some(8.0)),
             ("pause_idle", "90", Some(90.0)),
-            ("background_fps", "30", Some(30.0)),
-            ("background_fps", "24", Some(24.0)),
-            ("background_fps", "off", Some(0.0)),
-            ("background_fps", "2", None),
-            ("background_fps", "on", None),
-            ("background_fps", "true", None),
-            ("menu_key", "Insert", Some(45.0)),
-            ("menu_key", "off", Some(0.0)),
-            ("menu_key", "on", None),
-            ("menu_key", "yes", None),
-            ("menu_key", "F5", None),
-            ("pause_idle", "on", None),
-            ("ray_tracing", "on", Some(1.0)),
-            ("ray_tracing", "off", Some(0.0)),
             ("dsp_gain", "150%", Some(1.5)),
             ("skip_intro", "all", Some(2.0)),
             ("upscaler_mode", "0.75", Some(0.75)),
@@ -1741,8 +1668,6 @@ mod tests {
             ((3440, 1440), [(2560, 1080), (3440, 1440), (3440, 1440)]),
             ((5120, 1440), [(3840, 1080), (5120, 1440), (5120, 1440)]),
             ((3840, 2160), [(1920, 1080), (2560, 1440), (3840, 2160)]),
-            ((3840, 1600), [(2560, 1080), (3440, 1440), (3840, 1600)]),
-            ((2880, 1800), [(1920, 1200), (2560, 1600), (2880, 1800)]),
             ((2560, 1600), [(1920, 1200), (2560, 1600), (2560, 1600)]),
             ((1920, 1200), [(1920, 1200), (1920, 1200), (1920, 1200)]),
         ] {
@@ -1760,11 +1685,6 @@ mod tests {
         assert_eq!(chosen_at(&all, Around { screen: Some((3440, 1440)), small_card: false }).unwrap().0.output, (2560, 1440));
         // A small card fills a wide screen at 1080 lines, and not one twice as wide.
         assert_eq!([(3440, 1440), (5120, 1440), (3840, 2160)].map(|screen| of("", None, screen, true)), [(2560, 1080), (1920, 1080), (1920, 1080)]);
-        assert_eq!(of("", None, (3840, 1600), true), (2560, 1080));
-        assert_eq!(of("aspect_ratio = 16:9\n", None, (3840, 1600), false), (2560, 1440));
-        assert_eq!(of("", None, (3840, 1200), false), (3840, 1200));
-        // A 16:9 screen outside TITLE_SIZES stays on listed().
-        assert_eq!(of("", None, (1600, 900), false), (1280, 720));
         // The names the menu's own picks have.
         assert_eq!(["2560x1440", "1920x1080"].map(|name| filling(name, (3440, 1440), false)), ["3440x1440", "2560x1080"]);
         assert_eq!((filling("1920x1080", (5120, 1440), true), filling("2560x1440", (1920, 1080), false)), ("1920x1080", "2560x1440"));
@@ -1884,21 +1804,6 @@ mod tests {
         }
         std::fs::write(watch(&path), "what").unwrap();
         assert!(!watched_start(&path));
-        std::fs::remove_dir_all(&at).unwrap();
-    }
-
-    #[test]
-    fn a_card_lost_beside_the_draws_counts_as_long_as_the_version_is_the_same() {
-        let at = std::env::temp_dir().join(format!("xiaohu-native-beside-{}", std::process::id()));
-        std::fs::create_dir_all(&at).unwrap();
-        let file = beside_draws(&at.join("settings.ini"));
-        assert!(!lost_with(&file, "4.1.0"), "nothing was lost");
-        std::fs::write(&file, "4.1.0\n").unwrap();
-        // (At every start, not at the next one alone.)
-        assert_eq!([(); 3].map(|()| lost_with(&file, "4.1.0\n")), [true; 3]);
-        assert!(!lost_with(&file, "4.1.1"));
-        std::fs::write(&file, " ").unwrap();
-        assert!(!lost_with(&file, ""));
         std::fs::remove_dir_all(&at).unwrap();
     }
 

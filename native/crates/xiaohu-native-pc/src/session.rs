@@ -13,16 +13,6 @@ const NAME: &str = "xiaohu_native_gpu::host";
 /// By these words it knows that the card was lost.
 pub(crate) const LOST: &str = "host GPU device removed";
 
-/// This build's name: the version's number (`XIAOHU_NATIVE_BUILD` when it was compiled, the same as `xiaohu-native.exe` has), or "dev" for one nobody gave
-/// a name. It stands in the log's first line, which a report has, and in the panels.
-pub(crate) fn build_name() -> &'static str {
-    named(option_env!("XIAOHU_NATIVE_BUILD"))
-}
-
-fn named(build: Option<&'static str>) -> &'static str {
-    build.map(str::trim).filter(|name| !name.is_empty()).unwrap_or("dev")
-}
-
 /// A line of the log's head: what it is about, and what there is to know. (Lines without a time are the head's.)
 fn head(about: &str, text: &str) {
     eprintln!("{}", line(about, text));
@@ -66,6 +56,7 @@ fn sum(bytes: &[u8]) -> Option<[u8; 32]> {
 /// What the player has set, of so many options: what counts, and what this program has nothing for (yet), which the launcher does not look at.
 pub(crate) fn settings(file: &Path, set: &[(&str, String)], later: &[(&str, String)], of: usize) {
     head("settings", &options(file, set, later, of));
+    crate::render::record_settings(set.iter().chain(later));
 }
 
 fn options(file: &Path, set: &[(&str, String)], later: &[(&str, String)], of: usize) -> String {
@@ -120,13 +111,6 @@ fn in_use([used, room, beside]: [u64; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_build_has_the_name_it_was_given() {
-        assert_eq!([Some("4.0.1"), Some(" 4.0.1 "), Some(" "), None].map(named), ["4.0.1", "4.0.1", "dev", "dev"]);
-        // (Under the name the builds really set.)
-        assert_eq!(build_name(), named(option_env!("XIAOHU_NATIVE_BUILD")));
-    }
 
     #[test]
     fn the_head_has_the_words_the_launcher_looks_for() {

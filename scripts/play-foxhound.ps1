@@ -2081,10 +2081,6 @@ try {
     if ($settings.VICTORY_PRELOAD_USED -eq '0') { $preloadArgs += '--all' } else { $preloadArgs += '--used' }
     $sbLogsDir = if ($checks -and (Get-Command Get-XiaohuLogsDir -ErrorAction SilentlyContinue)) { Get-XiaohuLogsDir $localAppData } elseif ($localAppData) { Join-Path $localAppData 'victory\logs' } else { '' }
     $sbVer = if ($checks -and (Get-Command Get-XiaohuBadgeText -ErrorAction SilentlyContinue)) { Get-XiaohuBadgeText $repo } else { $xiaohuBrand }
-    # (Behind a build that took the PC down: few threads, for the build alone.)
-    $gentle = if ($checks -and (Get-Command Get-GentleBuild -ErrorAction SilentlyContinue)) { Get-GentleBuild $sbLogsDir $menu $repo } else { 0 }
-    $buildThreads = if ($gentle) { $gentle } else { $logicalThreads }
-    $sayGentle = { if ($gentle) { $said = Get-StartText 'build_gently'; Write-Host $said; Write-RunLog "# preload: gentle, $gentle threads: the PC went down during an earlier build" } }
     if ($PreloadOnly) {
         # Preload missing cached D3D12 pipelines via Xiaohu `preload` and exit cleanly without starting the game.
         if ($ArchivePrepare) {
@@ -2095,15 +2091,13 @@ try {
         $began = Get-Date
         $sbScope = if ($settings.VICTORY_PRELOAD_USED -eq '0') { 'all' } else { 'common' }
         $sbLog = if ($checks -and (Get-Command New-ShaderBuildLogger -ErrorAction SilentlyContinue)) {
-            New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $sbScope -Threads $buildThreads -Version $sbVer -StartedAt $began
+            New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $sbScope -Threads $logicalThreads -Version $sbVer -StartedAt $began
         } else { $null }
         $preloadCode = 1
-        & $sayGentle; $wasThreads = if ($gentle) { Enter-GentleBuild $gentle } else { @{} }
         try {
             Invoke-WithUtf8Output { & $victory @preloadArgs 2>&1 | ForEach-Object { $line = "$_"; Write-RunLog "# preload: $line"; if ($sbLog) { Write-ShaderBuildLogLine -Logger $sbLog -RawLine $line }; $line } }
             $preloadCode = $LASTEXITCODE
         } finally {
-            if ($gentle) { Exit-GentleBuild $wasThreads }
             if ($sbLog -and -not $sbLog.Closed) { Complete-ShaderBuildLog -Logger $sbLog -ExitCode $preloadCode -CancelRequested ($preloadCode -eq 130) }
         }
         $hasCreatedList = $libDir -and (Test-Path -LiteralPath (Join-Path $libDir 'created-pipelines.bin') -PathType Leaf)
@@ -2121,15 +2115,13 @@ try {
         $began = Get-Date
         $sbScope = if ($settings.VICTORY_PRELOAD_USED -eq '0') { 'all' } else { 'common' }
         $sbLog = if ($checks -and (Get-Command New-ShaderBuildLogger -ErrorAction SilentlyContinue)) {
-            New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $sbScope -Threads $buildThreads -Version $sbVer -StartedAt $began
+            New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $sbScope -Threads $logicalThreads -Version $sbVer -StartedAt $began
         } else { $null }
         $preloadCode = 1
-        & $sayGentle; $wasThreads = if ($gentle) { Enter-GentleBuild $gentle } else { @{} }
         try {
             Invoke-WithUtf8Output { & $victory @preloadArgs 2>&1 | ForEach-Object { $line = "$_"; Write-RunLog "# preload: $line"; if ($sbLog) { Write-ShaderBuildLogLine -Logger $sbLog -RawLine $line }; $line } }
             $preloadCode = $LASTEXITCODE
         } finally {
-            if ($gentle) { Exit-GentleBuild $wasThreads }
             if ($sbLog -and -not $sbLog.Closed) { Complete-ShaderBuildLog -Logger $sbLog -ExitCode $preloadCode -CancelRequested ($preloadCode -eq 130) }
         }
         $hasCreatedList = $libDir -and (Test-Path -LiteralPath (Join-Path $libDir 'created-pipelines.bin') -PathType Leaf)
@@ -2206,15 +2198,13 @@ try {
                 $sbResumedFrom = if ($sbResumed) { [int]$pbStatus.WarmCount } else { 0 }
                 $sbResumedTotal = if ($pbStatus -and [int]$pbStatus.ListedTotal -gt 0) { [int]$pbStatus.ListedTotal } else { 0 }
                 $sbLog = if ($checks -and (Get-Command New-ShaderBuildLogger -ErrorAction SilentlyContinue)) {
-                    New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $(if ($wantAll) { 'all' } else { 'common' }) -Threads $buildThreads -Version $sbVer -Resumed $sbResumed -ResumedFrom $sbResumedFrom -ResumedTotal $sbResumedTotal -StartedAt $began
+                    New-ShaderBuildLogger -LogsDir $sbLogsDir -Scope $(if ($wantAll) { 'all' } else { 'common' }) -Threads $logicalThreads -Version $sbVer -Resumed $sbResumed -ResumedFrom $sbResumedFrom -ResumedTotal $sbResumedTotal -StartedAt $began
                 } else { $null }
                 $preloadCode = 1
-                & $sayGentle; $wasThreads = if ($gentle) { Enter-GentleBuild $gentle } else { @{} }
                 try {
                     Invoke-WithUtf8Output { & $victory @runPreloadArgs 2>&1 | ForEach-Object { $line = "$_"; Write-RunLog "# preload: $line"; if ($sbLog) { Write-ShaderBuildLogLine -Logger $sbLog -RawLine $line }; $line } }
                     $preloadCode = $LASTEXITCODE
                 } finally {
-                    if ($gentle) { Exit-GentleBuild $wasThreads }
                     if ($sbLog -and -not $sbLog.Closed) { Complete-ShaderBuildLog -Logger $sbLog -ExitCode $preloadCode -CancelRequested ($preloadCode -eq 130) }
                 }
                 if ($preloadCode -eq 130) {

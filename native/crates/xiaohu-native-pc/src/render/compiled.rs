@@ -265,12 +265,6 @@ impl Compiled {
         lock(&self.known).len()
     }
 
-    /// So many are still to be written.
-    #[cfg(test)]
-    pub(super) fn to_come(&self) -> usize {
-        lock(&self.coming).len()
-    }
-
     pub(super) fn not_written(&self) -> u64 {
         self.counts.not_written.load(Relaxed)
     }

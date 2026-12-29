@@ -4,8 +4,6 @@
 //! * **Ours** (`shaders/nvidia`, from the translating engine, GPL-3.0-or-later): the ground's plants, things on bones and the leaves. They were
 //!   measured on an RTX 4070 there. They take their views from the heap by the numbers in the tables, as the older ones in `shaders/replace` do, so each
 //!   has binding data of its own.
-//! * **Written anew** (the groups `light` and `surface` of the same folder, GPL-3.0-or-later): programs that take their views from the registers the
-//!   translation has them in, and so run with its binding data. Each names the digest of the data it was compared with; beside another it is left out.
 //! * **Wide builds** (`build_support/wide_loads.rs`): the same program with its raw views out of a table over the whole heap and with reads that name
 //!   their alignment, which this maker's cards run up to four times as fast. For programs whose two builds were proved the same on data.
 //! * **Pairs** that hand their 16-bit values on two in a number (`emit/pair_pack.rs`).
@@ -17,7 +15,7 @@ use std::sync::{LazyLock, Mutex};
 use xiaohu_native_shader::emit::{self, HostShader, USER_ZERO, handed, pair_pack};
 use xiaohu_native_shader::{Container, FourCC, HwStage, NativeProgram, RootType};
 
-use super::{Made, Missing, OWN, OWN_PAIR, OWN_PAIR_WIDE, PACKED, Stage, USUAL, WIDE, bindings, bound, by_program, each, guarded, native, ours, too_much};
+use super::{Made, Missing, OWN, OWN_PAIR, PACKED, Stage, USUAL, WIDE, bindings, bound, by_program, each, guarded, native, ours, too_much};
 
 include!(concat!(env!("OUT_DIR"), "/nvidia.rs"));
 
@@ -31,13 +29,9 @@ struct Own {
     words: bool,
     /// The dword of `b0, space0` it takes the host's nought from. With something else there it would read other tables than its own.
     zero: Option<u32>,
-    /// It binds what the usual form does, whose binding data has this digest.
-    like: Option<&'static str>,
     code: Option<&'static [u8]>,
     pair: Option<&'static [u8]>,
     wide: Option<&'static [u8]>,
-    /// The wide build of `pair`.
-    pair_wide: Option<&'static [u8]>,
 }
 
 /// What has to be known of all programs of the game before the first is made.
@@ -91,11 +85,9 @@ impl<'a> Around<'a> {
                     out.extend(one.map(Some).or_else(|why| if why.is_empty() { Ok(None) } else { Err(missing(if form == WIDE { "the wide build" } else { "ours" }, why)) }).transpose());
                 }
             }
-            for (pair, alone, form) in [(own.pair, own.code, OWN_PAIR), (own.pair_wide, own.wide, OWN_PAIR_WIDE)] {
-                if let Some(pair) = pair {
-                    let translated = packed.as_ref().and_then(|p| p.as_ref().ok());
-                    out.push(own.half(pair, alone, translated, stage).map(|layout| made(pair.to_vec(), layout, form)).map_err(|why| missing("ours for a pair", why)));
-                }
+            if let Some(pair) = own.pair {
+                let translated = packed.as_ref().and_then(|p| p.as_ref().ok());
+                out.push(own.half(pair, translated, stage).map(|layout| made(pair.to_vec(), layout, OWN_PAIR)).map_err(|why| missing("ours for a pair", why)));
             }
         }
         out.extend(packed.map(|p| p.map_err(|why| missing("halves two in a number", why))));
@@ -171,16 +163,6 @@ impl Own {
         host: impl FnOnce() -> Result<HostShader, String>,
         wide: bool,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
-        if let Some(like) = self.like {
-            // (The same registers with other views behind them would be another picture, so the names of the registers alone do not do.)
-            let digest = blake3::hash(&usual.bindings).to_hex();
-            if digest[..16] != *like {
-                return Err(format!("it was compared with a usual form whose binding data has the digest {like}, and this has {}", &digest[..16]));
-            }
-            ours::binds_within(code, &usual.code)?;
-            Self::hands_the_same(code, stage, usual)?;
-            return Ok((code.to_vec(), usual.bindings.clone()));
-        }
         let (mut host, structures) = match ours::of(self.hash, native.stage).filter(|_| self.code.is_none()) {
             // The wide build of the one in `shaders/replace` that the usual form is, with the structures its rays go through.
             Some(own) => {
@@ -197,16 +179,7 @@ impl Own {
         {
             return Err(format!("it takes the host's nought from word {at}, which the translation does not have there"));
         }
-        Self::hands_the_same(code, stage, usual)?;
-        let mut bindings = bindings::written(&host, native, &structures)?;
-        if wide {
-            bindings::with_heap_views(&mut bindings)?;
-        }
-        Ok((host.dxil, bindings))
-    }
-
-    /// What goes from one program to the other has to have the names and columns of the translation's.
-    fn hands_the_same(code: &[u8], stage: Stage, usual: &Made) -> Result<(), String> {
+        // What goes from one program to the other has to have the names and columns of the translation's.
         if matches!(stage, Stage::Mesh | Stage::Pixel) {
             let outputs = stage == Stage::Mesh;
             let (own, title) = (values(code, outputs)?, values(&usual.code, outputs)?);
@@ -215,13 +188,17 @@ impl Own {
                 return Err(format!("a value between the two programs is another one: {v:?}"));
             }
         }
-        Ok(())
+        let mut bindings = bindings::written(&host, native, &structures)?;
+        if wide {
+            bindings::with_heap_views(&mut bindings)?;
+        }
+        Ok((host.dxil, bindings))
     }
 
-    /// Whether `pair` binds nothing that `alone`, ours that stands alone, does not, with whose binding data it runs, and hands on what `translated`, the translation of
+    /// Whether `pair` binds nothing that [`Self::code`] does not, with whose binding data it runs, and hands on what `translated`, the translation of
     /// that form, does. Then its [`layout`], or nothing for the pair build of a leaf: two of those are put together by a list.
-    fn half(&self, pair: &[u8], alone: Option<&[u8]>, translated: Option<&Made>, stage: Stage) -> Result<Vec<u8>, String> {
-        ours::binds_within(pair, alone.ok_or("it has no form that stands alone")?)?;
+    fn half(&self, pair: &[u8], translated: Option<&Made>, stage: Stage) -> Result<Vec<u8>, String> {
+        ours::binds_within(pair, self.code.ok_or("it has no form that stands alone")?)?;
         if !self.words {
             return Ok(Vec::new());
         }
@@ -261,13 +238,12 @@ mod tests {
             assert!(seen.insert((o.hash, o.stage)), "{:016x} twice", o.hash);
             // One that stands in a place has its own code; the others are there for their wide builds.
             assert!(o.code.is_some() || o.wide.is_some() && o.pair.is_none(), "{:016x}", o.hash);
-            assert_eq!(o.zero.is_some(), o.stage != "compute" && o.like.is_none(), "{:016x}", o.hash);
-            for code in [o.code, o.pair, o.wide, o.pair_wide].into_iter().flatten() {
+            assert_eq!(o.zero.is_some(), o.stage != "compute", "{:016x}", o.hash);
+            for code in [o.code, o.pair, o.wide].into_iter().flatten() {
                 assert!(code.starts_with(b"DXBC"));
             }
         }
-        assert_eq!(PROGRAMS.iter().filter(|o| o.code.is_some() && o.like.is_none()).count(), 13);
-        assert!(PROGRAMS.iter().filter(|o| o.like.is_some()).all(|o| o.code.is_some() && o.pair.is_none() && o.wide.is_none()));
+        assert_eq!(PROGRAMS.iter().filter(|o| o.code.is_some()).count(), 13);
     }
 
     /// Every pair build of ours runs with the binding data of the one that stands alone.
@@ -276,10 +252,6 @@ mod tests {
         for o in PROGRAMS.iter() {
             if let Some(pair) = o.pair {
                 assert_eq!(ours::binds_within(pair, o.code.unwrap()), Ok(()), "{:016x}", o.hash);
-            }
-            assert_eq!(o.pair_wide.is_some(), o.pair.is_some() && o.wide.is_some(), "{:016x}", o.hash);
-            if let Some(pair) = o.pair_wide {
-                assert_eq!(ours::binds_within(pair, o.wide.unwrap()), Ok(()), "{:016x}", o.hash);
             }
         }
         let [a, b] = [PROGRAMS.iter().find(|o| o.stage == "mesh").unwrap(), PROGRAMS.iter().find(|o| o.stage == "compute").unwrap()];

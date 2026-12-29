@@ -226,7 +226,7 @@ fn keys_now() -> Keys {
         return Keys::default();
     }
     // SAFETY: a plain query.
-    keys::GAME_KEYS.without(keys::MOUSE).iter().filter(|&vk| !keys::is_kept_back(vk) && unsafe { GetAsyncKeyState(vk.into()) } < 0).collect()
+    keys::GAME_KEYS.without(keys::MOUSE).iter().filter(|&vk| unsafe { GetAsyncKeyState(vk.into()) } < 0).collect()
 }
 
 /// Somebody asked for the library: from then on it follows the pads.

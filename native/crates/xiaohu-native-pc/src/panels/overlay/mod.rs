@@ -61,7 +61,6 @@ const HELD: [(On, &str); KINDS - 3] = [
     (On::Screen, "present"),
     (On::Memory, "Windows' memory"),
     (On::Report, "log lines"),
-    (On::Books, "textures' books"),
 ];
 
 /// The PC's memory in bytes: all the game has; all there is, and what is left with the page file.
@@ -189,7 +188,7 @@ impl Overlay {
             numbers: numbers.clone(),
             size,
             model: crate::system::model(),
-            build: crate::session::build_name(),
+            build: option_env!("XIAOHU_NATIVE_BUILD_ID").unwrap_or("dev"),
             made: render::figures::made(size),
             each: self.each,
             reflex: render::reflex::holds(),

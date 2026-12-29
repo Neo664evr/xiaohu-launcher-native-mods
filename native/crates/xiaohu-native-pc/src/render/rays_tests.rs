@@ -278,10 +278,28 @@ fn small_corners_come_out_where_they_were() {
     // What is no number, or nowhere near a world, is none, whole.
     let head = [0f32.to_bits(), f32::NAN.to_bits(), 0, 2, 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits(), 0];
     let bytes: Vec<u8> = head.iter().chain(&[0u32, 0]).flat_map(|w| w.to_le_bytes()).collect();
-    let got = run(&gpu, &r, Program::Corners, &bytes, &[1, 0, bytes.len() as u32, 8, 0], 1, 3);
-    assert!(got.iter().all(|&w| f32::from_bits(w).is_nan()), "{got:x?}");
+    let mapper = crate::render::mapper::Mapper::new(&gpu.device).unwrap();
+    for (radeon, want) in [(None, 0x7fc0_0000), (Some(Radeon::Later), 0)] {
+        let r = Rays::on_a_card(&gpu.device, &mapper, super::super::card::rays_of(&gpu.device), radeon).expect("structures for rays");
+        let got = run(&gpu, &r, Program::Corners, &bytes, &[1, 0, bytes.len() as u32, 8, 0], 1, 3);
+        assert_eq!(got, [want; 3], "{radeon:?}");
+        assert_eq!(r.of_no_table(), if radeon.is_some() { r.nothing } else { 0 });
+    }
     let said = gpu.complaints();
     assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+/// A pass before the first build is left out on a Radeon alone, and never where nothing will be built.
+#[test]
+fn only_a_radeon_with_rays_waits_for_a_first_build() {
+    let Some(gpu) = Gpu::get() else { return };
+    let mapper = crate::render::mapper::Mapper::new(&gpu.device).unwrap();
+    for radeon in [None, Some(Radeon::Rdna2), Some(Radeon::Rdna3), Some(Radeon::Later)] {
+        let r = Rays::on_a_card(&gpu.device, &mapper, super::super::card::rays_of(&gpu.device), radeon).expect("structures for rays");
+        assert_eq!(r.waits_for_the_first_build(), r.on() && radeon.is_some() && unbuilt_is_left_out(), "{radeon:?}");
+        let r = Rays::on_a_card(&gpu.device, &mapper, D3D12_RAYTRACING_TIER_1_0.0, radeon).expect("the books of it");
+        assert!(!r.waits_for_the_first_build(), "{radeon:?}");
+    }
 }
 
 /// A card that builds structures but traces from no ordinary program (DXR 1.0), and one with no ray tracing at all: the engine gets memory for the
@@ -293,6 +311,7 @@ fn a_card_without_rays_has_room_for_what_nobody_builds() {
         let r = Rays::on_a_card(&gpu.device, &crate::render::mapper::Mapper::new(&gpu.device).unwrap(), tier, None).expect("the books of it");
         assert!(!r.on(), "tier {tier}");
         assert!(r.nothing % ALIGN == 0 && r.least > 0 && r.nothing != 0);
+        assert_eq!(r.of_no_table(), 0);
         let at = r.take(1000).unwrap();
         assert!(r.holds(at) && at != r.nothing && r.at(at) == Some((1000, None)));
         let all = [triangles([0, 6], [0, 3], 0, 0x1000, 12)];

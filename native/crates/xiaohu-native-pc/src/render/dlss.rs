@@ -114,7 +114,7 @@ pub(super) static NGX: OnceLock<Ngx> = OnceLock::new();
 pub(super) static ONE: Mutex<()> = Mutex::new(());
 
 /// Whether DLSS is to be had.
-pub(crate) fn there() -> bool {
+pub(super) fn there() -> bool {
     NGX.get().is_some()
 }
 
@@ -335,6 +335,9 @@ fn leave(feature: Option<Feature>) {
 
 /// Lets go of features left long ago. The library is ours meanwhile.
 fn sweep(ngx: &Ngx) {
+    if super::crash::is_gone() {
+        return;
+    }
     held(&LEFT).retain(|&(since, handle, params)| {
         let stays = since.elapsed() < GONE;
         if !stays {
@@ -348,60 +351,11 @@ fn sweep(ngx: &Ngx) {
     });
 }
 
-/// Features and contexts of the size there was, for [`super::reset`].
-#[derive(Default)]
-pub(super) struct Old {
-    ngx: Vec<(usize, usize)>,
-    fsr: Vec<fsr::Context>,
-}
-
-/// All features there are, those that were left and those pictures are made with (the engine begins with other sizes, and with these again it costs the time to
-/// make them), and AMD's contexts that were left. None: somebody has the books just now. Only while the card is through with every list, and none is begun.
-pub(super) fn takes() -> Option<Old> {
-    let mut ngx = super::reset::at_once(&CONTEXTS, |all| {
-        let mut gone = Vec::new();
-        for asked in all.iter_mut().flat_map(|all| all.values_mut()) {
-            gone.extend([asked.feature.take(), asked.rays.take()].into_iter().flatten().map(|f| (f.handle, f.params)));
-            (asked.last, asked.before, asked.steady) = (None, None, None);
-        }
-        gone
-    })?;
-    ngx.extend(super::reset::at_once(&LEFT, std::mem::take).into_iter().flatten().map(|(_, handle, params)| (handle, params)));
-    let fsr = super::reset::at_once(&LEFT_FSR, std::mem::take).into_iter().flatten().map(|(_, context)| context).collect();
-    Some(Old { ngx, fsr })
-}
-
-impl Old {
-    pub(super) fn count(&self) -> [usize; 2] {
-        [self.ngx.len(), self.fsr.len()]
-    }
-
-    /// Gives them back to their libraries.
-    pub(super) fn goes(self) {
-        if let Some(ngx) = NGX.get().filter(|_| !self.ngx.is_empty()) {
-            let _one = held(&ONE);
-            for (handle, params) in self.ngx {
-                // SAFETY: made by the library for us; the card is through with every list there was when they were taken, and nobody has had them since.
-                unsafe {
-                    (ngx.release)(handle as *mut c_void);
-                    (ngx.destroy)(params as *mut Params);
-                }
-            }
-        }
-        drop(self.fsr);
-    }
-}
-
 /// # Safety
 /// `desc` is one of the engine's descriptions, which has a `T` there.
 unsafe fn field<T: Copy>(desc: *const u8, at: usize) -> T {
     // SAFETY: by contract.
     unsafe { desc.add(at).cast::<T>().read_unaligned() }
-}
-
-/// How often the engine began with its upscaler so far: at the start, and whenever a setting wants its pictures made anew.
-pub(super) fn begun() -> usize {
-    NEXT.load(Relaxed)
 }
 
 extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) -> u32 {
@@ -418,7 +372,7 @@ extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) 
         if upscaler::who() == Who::Fsr {
             held(&LEFT_FSR).retain(|(since, _)| since.elapsed() < GONE);
             let device = super::card::get().map(|card| card.device.clone());
-            match device.ok_or("there is no card".to_owned()).and_then(|device| fsr::Context::new(&device, desc)) {
+            match device.ok_or("there is no card".to_owned()).and_then(|device| super::crash::here().and_then(|()| fsr::Context::new(&device, desc))) {
                 Ok(context) => asked.fsr = Some(context),
                 Err(why) => tracing::warn!("FSR: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
             }
@@ -626,6 +580,7 @@ fn is_the_models_fault(wished: u32, not_taken: Option<u32>, before: u32) -> bool
 /// `model`: that of the one without rays; the other has its own ([`rr::model`]).
 #[allow(clippy::too_many_arguments)]
 fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32; 2], auto_exposure: bool, rays: bool, model: u32) -> Result<Feature, String> {
+    super::crash::here()?;
     let mut params = std::ptr::null_mut();
     // SAFETY: a place for the answer.
     let said = unsafe { (ngx.allocate)(&mut params) };
@@ -725,6 +680,7 @@ extern "system" fn dispatch(context: *mut usize, desc: *const u8) -> u32 {
 /// # Safety
 /// The recorder's context is this thread's, and `desc` is the engine's description of a picture.
 unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(), String> {
+    super::crash::here()?;
     let renderer = r.renderer();
     // SAFETY: fields of the description, by its header.
     let at = |offset: usize| unsafe { field::<usize>(desc, offset) };
@@ -783,7 +739,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             read.dedup_by_key(|t| t.id);
             read.iter().for_each(|t| turn(list, &t.resource, Is::Home, Is::Read));
             let [a, b, c, d, e, f] = textures.map(|t| t.map(|t| &t.resource));
-            clock::part("FSR or XeSS");
+            clock::part("FSR");
             // SAFETY: the engine's description; an open list of ours, which keeps the textures.
             done = unsafe { context.record(list, desc, [a, b, c, d, e, f, Some(&out.resource)], sharpen::strength()) };
             read.iter().for_each(|t| turn(list, &t.resource, Is::Read, Is::Home));
@@ -832,6 +788,8 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             map.u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
             clock::part(if found.is_some() { "Ray Reconstruction" } else { "DLSS" });
+            // (Much was recorded since the first look.)
+            super::crash::here()?;
             // SAFETY: an open list of ours; the feature and the textures stay for as long as the card needs them.
             let said = unsafe { (ngx.evaluate)(list.as_raw(), f.handle as *const c_void, map.0, std::ptr::null()) };
             if well(said) { Ok(()) } else { Err(format!("the library refuses a picture ({said:#x})")) }

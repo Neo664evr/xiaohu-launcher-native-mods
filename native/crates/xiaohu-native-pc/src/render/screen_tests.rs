@@ -222,38 +222,6 @@ fn presents_go_round_with_few_lists_and_let_go_of_what_they_showed() {
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
 
-/// While pictures only rest, or stand aside for want of memory, the window keeps the queue it has; without one it gets none for that.
-#[test]
-fn the_window_keeps_its_queue_while_pictures_stand_aside() {
-    let stands = |asked: u32, each: Result<u32, &str>| (asked, generate::Generator::Dlss, each.map_err(str::to_owned));
-    let needs = |there, asked, each, aside| needs_front(there, &stands(asked, each), aside);
-    assert_eq!([needs(false, 1, Ok(1), false), needs(true, 1, Ok(0), false), needs(true, 1, Err("full"), true)], [true; 3]);
-    assert_eq!([needs(false, 1, Ok(0), false), needs(false, 1, Err("full"), true)], [false; 2]);
-    // Turned off, or none are to be had.
-    assert_eq!([needs(true, 0, Ok(0), true), needs(true, 1, Err("no such library"), false)], [false; 2]);
-}
-
-/// What a list had goes when it has run, though nobody begins that list again.
-#[test]
-fn lists_that_ran_let_go_when_they_are_told_to() {
-    let Some(gpu) = Gpu::get() else { return };
-    let mut air = Air::new(&gpu.device).unwrap();
-    let had = Arc::new(());
-    let n = air.open(&gpu.device).unwrap();
-    air.all[n].keeps.push(Box::new(had.clone()));
-    air.fly(n, &gpu.queue).unwrap();
-    air.wait(air.n).unwrap();
-    assert_eq!(Arc::strong_count(&had), 2);
-    air.lets_go();
-    assert_eq!(Arc::strong_count(&had), 1);
-    // `settle` lets go by itself once the card is through.
-    let n = air.open(&gpu.device).unwrap();
-    air.all[n].keeps.push(Box::new(had.clone()));
-    air.fly(n, &gpu.queue).unwrap();
-    air.settle(&gpu.queue).unwrap();
-    assert_eq!(Arc::strong_count(&had), 1);
-}
-
 /// Our thread shows them with the screen's lock in its hand: whatever the player's row says, it waits for no refresh.
 #[test]
 fn pictures_of_ours_never_wait_for_a_refresh_and_do_not_tear_with_v_sync() {
@@ -865,7 +833,7 @@ fn a_library_makes_pictures_between_those_of_a_window() {
 fn generated_pictures_come_evenly_on_a_busy_card() {
     use super::super::{dlss, nvidia_files};
     let number = |name: &str, or: u32| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
-    let (each, load) = (number("XIAOHU_NATIVE_DLSSG_EACH", 1), f64::from(number("XIAOHU_NATIVE_DLSSG_LOAD", 26)));
+    let (each, load) = (number("XIAOHU_NATIVE_DLSSG_EACH", 2), f64::from(number("XIAOHU_NATIVE_DLSSG_LOAD", 26)));
     const AHEAD: usize = 2;
     const LISTS: usize = AHEAD + 2;
     let gpu = Gpu::get().unwrap();
@@ -1109,9 +1077,14 @@ fn the_game_ends_when_the_device_is_gone() {
     }
     let device = device.unwrap();
     ends_if_gone(&device, "a test's failure");
+    let mut air = Air::new(&device).unwrap();
+    assert!(crate::render::crash::here().is_ok());
     println!("there: goes on");
     // SAFETY: a device of this process alone, which has no other use for it.
     unsafe { device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+    // (No list is begun for a present, and no library is called: `stops` is what the thread says that finds the card gone.)
+    crate::render::crash::stops();
+    assert_eq!((air.open(&device).err().as_deref(), crate::render::crash::here()), (Some("the card is gone"), Err("the card is gone".into())));
     ends_if_gone(&device, "a test's failure");
     println!("gone: goes on");
 }

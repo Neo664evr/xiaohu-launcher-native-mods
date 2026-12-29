@@ -97,13 +97,6 @@ Xiaohu builds on other people's work. Thank you to:
   for both here is our own. Also that on a full card the driver takes long over the small heaps that copies are packed into,
   and that a few can stand ready (`crates/xiaohu-gpu/src/copyheaps.rs`, written for our own allocator).
 - **Kelvaroq-Resurrectum** (GPL-3.0-or-later): the find that the game asks whether no model is loaded.
-- **Suspect** 3.1.0 (DKSus17/Suspect, GPL-3.0-or-later), for the Native engine: that the blur of what is out of focus was put back in
-  every frame, that the pipelines a PC is likeliest to want were the first to go, and that the mouse stays with an overlay
-  when the game has the focus again (that code is taken over); the ideas of a frame limit of its own while the game is behind other
-  windows, and of a key of the player's own for the menu (written anew here). By way of it: from PengVIn that an entity is asked for a part it
-  does not have, from Clancy that an entry of a game file has no size, from Coroq that scripts are told 1,000 frames a second,
-  from LMB's RT Ultra that the reflections' buffers are given back twice, and from LFreitag (hustler-amd) that a Radeon can be
-  lost over memory that was put away (that code is taken over). `native/NOTICE.md` has the places.
 - **mythical-larp** and **VIne-xmem**, by way of PengVIn and **Suspect** (DKSus17/Suspect), GPL-3.0-or-later: the find that
   the game reads the bounds of interiors that are not made yet.
 - **Redemption Editor** (rossignolli/redemption-editor, GPL-3.0): the replay editor that the camera suite (`camera-suite`) is
@@ -183,18 +176,17 @@ name is named in `native/NOTICE.md` and `native/CREDITS.md`, their own pages wor
   (nerofrizzy), **jaxe** (MrEikka), **VIctory** and its forks, **SAS CNF LARP LAUNCHER** (SASKOMANDO), **ImpulseTriggersVI** (okone1995),
   **VI-Patch** (ZiZc3), all under the GPL version 3; **VI-Ultrawide** (outcome), **Meritline** (SumoNoir), **DriveLab** and **Larp Universal Rain Fix**
   (KetcappDev), under the MIT licence. The multiplayer and the weapon list after **Menyoo DX12** (joeplenty, MIT) are not in here.
+- **z3r0's port** by GamingRipperDoc (GPL-3.0-or-later), by way of larp (gamingwithhomie): no library for
+  upscaling is called on a card that is gone.
 - **NEAT by clemthohere - https://github.com/clemthohere/NEAT-Xbox-compatibility-layer** (GPL-3.0-or-later, with
   the term that this line stays), which stands on Hustler too: the second thread that makes the driver's calls and the one that carries big buffers
   (`render/scribe.rs`, `render/porter.rs`) follow two of its files; mends of eleven faults of the memory, the lists, the textures and the kept
   pipelines, most of them with its code and its tests (branch `claude/bug-check`; the messages of the commits say which); and the idea of fetching
   ahead what rays can hit. For PCs with two graphics cards only the fault is from there, the code is ours.
 - **Tequila** (recompdev/tequila, 0.8.1, recompdev and contributors, GPL-3.0-or-later) further: that the interface has a picture
-  of its own at 3840x2160 too; how a finished mesh program is made to hand on only what its pixel program reads
-  (`render/meshtrim.rs`, its code and most of its tests), with the room an NVIDIA card has for that; three compute programs of the
-  light (group `light` in `native/shaders/nvidia/programs.txt`); and, written anew here, the exact waits between two commands, one wait between two lists, one change of a texture's layout in place of several, rows read
-  back by address, the rings for particles and the waits of the exposure.
-- **Tequila** once more (commit f0890fd), by way of **Suspect** (DKSus17/Suspect, 3.1.0), both GPL-3.0-or-later: that a limit for textures nobody
-  shows any more helps a full card. The rule in `render/unseen.rs` and its code are our own.
+  of its own at 3840x2160 too; and, written anew here, the exact waits between two commands, one wait between two lists, one
+  change of a texture's layout in place of several, rows read back by address, the rings for particles and the waits of the
+  exposure.
 - **fast-bcpack** (Sergey Aksenov, MIT or Apache-2.0), **libdeflate** (Eric Biggers, MIT), **Opus** (Xiph.Org and others, BSD) and **mimalloc**
   (Microsoft, MIT); **opus-pure** (Stephen Berry and restsend.com, BSD); **addrlib**, **FidelityFX CAS** and **RCAS** (AMD, MIT); **Image
   Scaling** (NVIDIA, MIT); the instruction tables of **ACO** in Mesa (Valve, MIT); **FFmpeg**'s reading of the console's sound format (LGPL 2.1 or

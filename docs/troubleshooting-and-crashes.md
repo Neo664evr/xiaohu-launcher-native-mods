@@ -88,11 +88,11 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Fix:** Start again from the last save. If it comes again, set `XIAOHU_MATERIAL_POOL_MIB=64` (46 MB more of memory and of card memory) and add your zip-logs to a report: `play.log` has lines `material pool: ... in use, the most so far`.
 
 ### `+0x247af2d` — Crashes Immediately at Startup (`System Init, Frame 0`) After Changing Resolution
-- **Exact Cause:** On older builds, changing `resolution` away from the console preset's native output size (`3840x2160` in Series X, `1920x1080` in Series S) asserted the UI render-target pool check at `+0x247af2d`. Current builds automatically patch the retail UI pool (`+0x247AD4A` / `+0x247AD45`) for all 24 supported presets (16:9, 21:9, 32:9, 32:10, 16:10, 3:2, and 4:3 — see `XIAOHU_RESOLUTION` in `docs/environment-variables.md`) and for `3840x2160` when it is chosen on Series X, so this error now only triggers on older versions or unsupported custom dimensions.
+- **Exact Cause:** On older builds, changing `resolution` away from the console preset's native output size (`3840x2160` in Series X, `1920x1080` in Series S) asserted the UI render-target pool check at `+0x247af2d`. Current builds automatically patch the retail UI pool (`+0x247AD4A` / `+0x247AD45`) for supported presets (`2560x1440`, `1920x1080`, `1664x936`, `1280x720`, plus `3440x1440` and `5120x1440`) and for `3840x2160` when it is chosen on Series X, so this error now only triggers on older versions or unsupported custom dimensions.
 - **Fix:**
   1. Update to a recent build that supports `2560x1440` / `1440p`, `1920x1080` / `1080p`, `1664x936` / `936p`, and `1280x720` / `720p` on Series X, or delete `resolution = ...` from `%LOCALAPPDATA%\victory\data\7952987A\settings.ini` to reset to console default. Without a chosen resolution the title starts with its own unpatched pool.
   2. You can also keep output resolution higher and lower **`Upscaler Scale`** in the `F10` menu (`Quality` / `Balanced` / `Performance`) to reduce internal rendering load.
-  3. For **21:9 / 32:9 / 16:10 / 3:2 / 4:3**, pick any of the 24 supported sizes under **F1 → Picture → Resolution** (such as `2560x1080`, `3440x1440`, `3840x1600`, `3840x1200`, `3840x1080`, `5120x1440`, `1920x1200`, `2560x1600`, or `3840x2400`) and restart.
+  3. For **21:9 / 32:9 Ultrawide**, use `resolution = 3440x1440` or `5120x1440` (or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)).
 
 ### `+0x2473e88` — Crashes Seconds After the First Frame, at a High Render Size
 - **Registers:** `rcx = 0x80000000`, `rax` above it (for example `0x975d0000`)

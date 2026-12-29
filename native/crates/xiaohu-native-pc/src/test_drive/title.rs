@@ -141,8 +141,6 @@ struct Context {
 /// The running title, on its script thread.
 pub(super) struct Title {
     pub(super) base: usize,
-    /// The loaded game has a small map.
-    pub(super) map: bool,
 }
 
 fn float(v: f32) -> u64 {
@@ -283,10 +281,6 @@ impl Roads for Title {
 
 /// What has to do with cars is never asked: [`super::asked`] takes no scene with one.
 impl World for Title {
-    fn small_map(&self) -> Option<bool> {
-        self.map.then(crate::render::laid::draws_radar)
-    }
-
     fn player(&self) -> Option<Handle> {
         self.entity(PLAYER_PED, &[])
     }

@@ -239,7 +239,7 @@ env_click_to_front | classic | XIAOHU_CLICK_TO_FRONT VICTORY_CLICK_TO_FRONT | | 
 env_window_hold_feed | always | XIAOHU_WINDOW_HOLD_FEED VICTORY_WINDOW_HOLD_FEED | | |
 env_front_at_start | always | XIAOHU_FRONT_AT_START VICTORY_FRONT_AT_START | | |
 env_fit_monitor | always | XIAOHU_FIT_MONITOR VICTORY_FIT_MONITOR | | |
-env_pad_focus_only | mapped | XIAOHU_PAD_FOCUS_ONLY VICTORY_PAD_FOCUS_ONLY | var XIAOHU_NATIVE_PAD_FOCUS_ONLY | @01 |
+env_pad_focus_only | classic | XIAOHU_PAD_FOCUS_ONLY VICTORY_PAD_FOCUS_ONLY | | |
 env_rumble_idle_pad | classic | XIAOHU_RUMBLE_IDLE_PAD VICTORY_RUMBLE_IDLE_PAD | | |
 env_pad_taps | classic | XIAOHU_PAD_TAPS VICTORY_PAD_TAPS XIAOHU_INPUT_LONG_FRAMES VICTORY_INPUT_LONG_FRAMES | | |
 env_driving_rmb_lb | classic | XIAOHU_DRIVING_RMB_LB VICTORY_DRIVING_RMB_LB | | |

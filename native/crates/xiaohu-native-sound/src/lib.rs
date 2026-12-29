@@ -55,9 +55,6 @@ impl Host {
 /// Everything there is one of.
 struct Sound {
     crew: crew::Crew,
-    /// Those who decode packets, and whether they are others ([`crew`]).
-    packets: crew::Crew,
-    apart: std::sync::atomic::AtomicBool,
     voices: xma::Voices,
     streams: opus::Streams,
     rooms: reverb::Rooms,
@@ -69,8 +66,6 @@ impl Sound {
     fn new(record: Option<PathBuf>) -> Sound {
         Sound {
             crew: crew::Crew::new(),
-            packets: crew::Crew::new(),
-            apart: std::sync::atomic::AtomicBool::new(false),
             voices: xma::Voices::new(),
             streams: opus::Streams::new(),
             rooms: reverb::Rooms::new(),

@@ -55,8 +55,6 @@ fn it_says_what_it_does_and_why_it_does_nothing() {
     // (The library may have it without a file in our folders: then nothing is said of the file. To have it is not to run.)
     let has = [Some(1), Some(0), Some(1)];
     assert_eq!([answer(has, false), answer(has, true)], [Ok(()), Ok(())]);
-    // The log says whether it is on, and where it is not, how it is turned on.
-    assert!(had(true).starts_with("on") && had(false).starts_with("off") && had(false).contains("F1 > Picture > Ray Reconstruction"));
     for (known, want) in [
         (Known { asked: false, ..good() }, "Ray Reconstruction is off"),
         (good(), "Ray Reconstruction: makes the pictures now"),
@@ -630,24 +628,4 @@ fn the_light_under_skin_is_what_its_draws_added() {
     assert!(skin::guide(SIZE, 5).is_none(), "nobody told of a frame");
     assert!(scatters(Some(0xe070_816c_3b88_9df0)) && !scatters(Some(1)) && !scatters(None));
     assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
-}
-
-/// In a process of its own that has ray tracing off, which is settled once: it rests, though it is there and the player wants it.
-#[test]
-fn it_rests_without_rays() {
-    const OFF: &str = "XIAOHU_NATIVE_PC_RENDER_RAYS";
-    if std::env::var(OFF).is_ok_and(|v| v == "0") {
-        ask(true);
-        offered(Ok(()));
-        ask_raw(true);
-        assert!(!on() && !makes() && !raw_wanted());
-        // The choice is kept.
-        assert!(ASKED.load(Relaxed) && THERE.load(Relaxed) && RAW.load(Relaxed));
-        return;
-    }
-    let test = concat!(module_path!(), "::it_rests_without_rays");
-    let test = test.split_once("::").unwrap().1;
-    let ran = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test, "--nocapture"]).env(OFF, "0").output().unwrap();
-    let said = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
 }

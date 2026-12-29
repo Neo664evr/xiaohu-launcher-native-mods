@@ -168,7 +168,7 @@ impl Keyboard for Windows {
 }
 
 /// What a message says about the window that got it: it came to the front, or was left.
-pub(super) fn says(message: u32, wparam: usize) -> Option<bool> {
+fn says(message: u32, wparam: usize) -> Option<bool> {
     match message {
         // (The high word: the window is put away, whatever the low one says.)
         wm::WM_ACTIVATE => Some(wparam & 0xFFFF != 0 && (wparam >> 16) & 0xFFFF == 0),

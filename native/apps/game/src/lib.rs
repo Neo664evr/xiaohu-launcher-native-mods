@@ -1,41 +1,10 @@
 //! The library the game's PC program begins in (`xiaohu_native_pc::system::program`, docs/PC_SYSTEM.md): Windows starts the program, whose first
 //! instruction jumps to [`xiaohu_native_start`].
 
-use std::alloc::{GlobalAlloc, Layout};
-
-use mimalloc::MiMalloc;
-use xiaohu_native_core::refused::again;
-
 /// Memory for our own code: every thread takes it from a store of its own, so the threads that record, read files and make pipelines do not wait for
 /// each other. (The engine has its own ways; what it asks the C library for is Windows'.)
 #[global_allocator]
-static MEMORY: Memory = Memory;
-
-/// The same, asked for again for a while where Windows has none ([`again`]).
-struct Memory;
-
-// SAFETY: its answers are mimalloc's. A request that failed changed nothing, so it can be made again, also that for another size of a block.
-unsafe impl GlobalAlloc for Memory {
-    unsafe fn alloc(&self, of: Layout) -> *mut u8 {
-        // SAFETY: the caller's.
-        again(of.size(), || unsafe { MiMalloc.alloc(of) })
-    }
-
-    unsafe fn alloc_zeroed(&self, of: Layout) -> *mut u8 {
-        // SAFETY: the caller's.
-        again(of.size(), || unsafe { MiMalloc.alloc_zeroed(of) })
-    }
-
-    unsafe fn realloc(&self, at: *mut u8, of: Layout, bytes: usize) -> *mut u8 {
-        // SAFETY: the caller's; the block stays as it is until one of these has worked.
-        again(bytes, || unsafe { MiMalloc.realloc(at, of, bytes) })
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, of: Layout) {
-        // SAFETY: the caller's.
-        unsafe { MiMalloc.dealloc(at, of) };
-    }
-}
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 unsafe extern "C" {
     // (Of the library the crate brings along, which has no name for it. The numbers are those of its version 3: look at them with every new one.)

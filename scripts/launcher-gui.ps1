@@ -3274,6 +3274,8 @@ function Compare-UpdateVersion([string]$LocalVersion, [string]$RemoteTag) {
     $a = ConvertTo-UpdateSemVer $LocalVersion
     $b = ConvertTo-UpdateSemVer $RemoteTag
     if ($null -eq $a -or $null -eq $b) { return $null }
+    # (A test build stands beside the releases: none is newer than it, and it is newer than none.)
+    if ($a.Text -cne $b.Text -and ($a.Pre -match '^amd\d*$' -or $b.Pre -match '^amd\d*$')) { return -1 }
     if ($b.Major -ne $a.Major) { return $(if ($b.Major -gt $a.Major) { 1 } else { -1 }) }
     if ($b.Minor -ne $a.Minor) { return $(if ($b.Minor -gt $a.Minor) { 1 } else { -1 }) }
     if ($b.Patch -ne $a.Patch) { return $(if ($b.Patch -gt $a.Patch) { 1 } else { -1 }) }
@@ -3285,6 +3287,10 @@ function Compare-UpdateVersion([string]$LocalVersion, [string]$RemoteTag) {
     if ($cmp -lt 0) { return -1 }
     return 0
 }
+
+# A build for the testers with a Radeon: 4.0.1-amd1. Its own VERSION says so, which lies in its package and in no file a player keeps.
+# It neither offers nor takes an update, of Xiaohu or of the camera suite, and Compare-UpdateVersion offers it to nobody.
+function Test-IsTestBuild([string]$Version) { return $Version -match '-amd\d*$' }
 
 function Test-ShouldAutoCheckUpdate([hashtable]$Ini, [DateTime]$NowUtc = ([DateTime]::UtcNow), [string]$Key = $UpdateCheckIniKey) {
     if ($null -eq $Ini -or -not $Ini.ContainsKey($Key)) { return $true }
@@ -5676,8 +5682,8 @@ function Invoke-SelfTestHeadless {
         & $check ($chkPcLines.Count -eq 3 -and $chkPcLines[0] -like 'Smart App Control is on:*' -and $chkPcLines[1] -eq 'Processor: test' -and $chkPcLines[2] -eq $chOne) 'Format-LaunchChecks says Smart App Control, old microcode and single channel memory'
         $nv512_6gb = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: in no profile, shader heap not set (the driver's 512 MiB)" $true 6144
         & $check ($nv512_6gb.NeedsFix -and $nv512_6gb.CanAutoFix -and $nv512_6gb.HeapTarget -eq 'Ours' -and $nv512_6gb.TargetMB -eq 1024 -and $nv512_6gb.Detail -like '*Fix Shader Heap (1 GB)*') 'ConvertFrom-NvidiaShaderHeapOutput recommends 1 GB (1024 MiB) shader heap on 6 GB cards'
-        $nvExHeadless = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: profile `"Some Game`", matched application `"victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)" $true 12288 'victory.exe'
-        & $check ($nvExHeadless.Checked -and $nvExHeadless.NeedsFix -and -not $nvExHeadless.CanAutoFix -and $nvExHeadless.HeapTarget -eq 'Existing' -and $nvExHeadless.ProfileName -eq 'Some Game' -and $nvExHeadless.Detail -like '*Some Game*-AllowExistingProfile*') 'ConvertFrom-NvidiaShaderHeapOutput flags foreign NVIDIA profile as Existing with both choices and CanAutoFix=false'
+        $nvExHeadless = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: profile `"The Culling`", matched application `"victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)" $true 12288 'victory.exe'
+        & $check ($nvExHeadless.Checked -and $nvExHeadless.NeedsFix -and -not $nvExHeadless.CanAutoFix -and $nvExHeadless.HeapTarget -eq 'Existing' -and $nvExHeadless.ProfileName -eq 'The Culling' -and $nvExHeadless.Detail -like '*The Culling*-AllowExistingProfile*') 'ConvertFrom-NvidiaShaderHeapOutput flags foreign NVIDIA profile as Existing with both choices and CanAutoFix=false'
         $nvPathHeadless = ConvertFrom-NvidiaShaderHeapOutput "E:\vt\bench-junc\target\release\victory.exe: profile `"Path Profile`", matched application `"E:\vt\bench-junc\target\release\victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)`nE:\vt\bench-junc\target\release\victory.exe: the basename lookup did not identify the same profile. ``nv-profile --mb`` uses basenames; check the application's path in NVIDIA Profile Inspector instead." $true 12288 'victory.exe'
         & $check ($nvPathHeadless.Checked -and $nvPathHeadless.NeedsFix -and -not $nvPathHeadless.CanAutoFix -and $nvPathHeadless.HeapTarget -eq 'ByPath' -and $nvPathHeadless.HeapMB -eq 512 -and $nvPathHeadless.Detail -like '*NVIDIA Profile Inspector*') 'ConvertFrom-NvidiaShaderHeapOutput flags full-path junction mismatch as ByPath'
         $nvLegacyHeadless = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: profile `"Victory (shader heap)`", shader heap not set (the driver's 512 MiB)" $true 12288 'victory.exe'
@@ -8226,7 +8232,7 @@ $ReadPc = {
     $ErrorActionPreference = 'Continue'
     $o = @{ NativeClosed = $null; Dlss5 = $null; AmdnrSaid = $null; Checks = $false; GpuName = ''; DriverVersion = ''; WindowsBuild = 0; DriverAdvice = $null; CardMB = [int64]0; Card6BelowMB = 7000; Card8BelowMB = 10000; Card6ProfileOn = $false; NoDlss = $false; IsGtx16 = $false; NeedsHags = $true; AmdFsr4 = $false; IsIntel = $false; HasXess = $false; RamMB = [int64]0; CommitMB = [int64]0
         Hags = ''; Avx2 = ''; GameDir = ''; GameFrom = ''; GameTxtBad = ''; GameExeState = ''; GameExeBytes = [int64]0; TomlGame = ''; Dlss = $false; Fsr = $false; NeedsFsr = $false; D3d12 = $false
-        NativeHeap = $null; Built = ''; BuiltPath = ''; BuiltFullPath = ''; Version = ''; CheckLines = @(); NvHeap = $null; Errors = @() }
+        Built = ''; BuiltPath = ''; BuiltFullPath = ''; Version = ''; CheckLines = @(); NvHeap = $null; Errors = @() }
     try { . (Join-Path $Scripts 'launch-checks.ps1'); $o.Checks = [bool](Get-Command Format-LaunchChecks -ErrorAction SilentlyContinue) }
     catch { $o.Errors += "launch-checks.ps1: $($_.Exception.Message)" }
     $o.PhysicalCores = 0
@@ -8443,13 +8449,6 @@ $ReadPc = {
             if ($o.NvHeap -and $o.NvHeap.NeedsFix -and $o.NvHeap.Detail) {
                 $o.CheckLines = @($o.CheckLines) + @([string]$o.NvHeap.Detail)
             }
-            # The second engine's program has an entry of its own: looked at where that engine is the one chosen.
-            if ($o.NvHeap -and $o.NvHeap.IsNvidia -and [IO.File]::Exists((Join-Path $Repo 'target\native\xiaohu-native.exe')) -and [IO.File]::Exists((Join-Path $Scripts 'launcher-native.ps1'))) {
-                $o.NativeHeap = & {
-                    . (Join-Path $Scripts 'launcher-native.ps1')
-                    if ((Get-EngineChoice (Read-VictorySettingsMap $SettingsFile)) -eq 'native') { Get-NativeHeap $nvExe }
-                }
-            }
         } catch { }
     }
 
@@ -8611,6 +8610,22 @@ $RunSdkCmd = {
     } catch {
         return @{ Ok = $false; Code = -1; Error = $_.Exception.Message; Label = $Label; ButtonName = $ButtonName }
     }
+}
+
+# Get-AMD-FSR.cmd in its own window for a start that waits for it: the window closes by itself when all is there, and stays with the
+# reason where something went wrong.
+$RunFsrFetch = {
+    param([string]$CmdPath, [string]$Repo)
+    try {
+        $env:XIAOHU_FETCH_NO_PAUSE = '1'
+        try {
+            $psi = New-Object Diagnostics.ProcessStartInfo($env:ComSpec, "/c `"`"$CmdPath`"`"")
+            $psi.WorkingDirectory = $Repo; $psi.UseShellExecute = $true
+            $p = [Diagnostics.Process]::Start($psi)
+        } finally { Remove-Item Env:XIAOHU_FETCH_NO_PAUSE -ErrorAction SilentlyContinue }
+        $p.WaitForExit()
+        return @{ Ok = ($p.ExitCode -eq 0) }
+    } catch { return @{ Ok = $false } }
 }
 
 # Runs `victory.exe import-save <chosen>` in the background and returns stdout/stderr and exit code.
@@ -9472,6 +9487,7 @@ $Xaml = @'
                   <WrapPanel Margin="0,11,0,-6">
                     <Button x:Name="EngineFailClassicBtn" Style="{StaticResource AccentBtn}" Content="" Padding="16,8" Margin="0,0,8,6"/>
                     <Button x:Name="EngineFailAgainBtn" Content="" Padding="16,8" Margin="0,0,8,6"/>
+                    <Button x:Name="EngineFailPlayBtn" Content="" Padding="16,8" Margin="0,0,8,6" Visibility="Collapsed"/>
                     <Button x:Name="EngineFailLogBtn" Content="" Padding="16,8" Margin="0,0,8,6"/>
                     <Button x:Name="EngineFailCloseBtn" Style="{StaticResource GhostBtn}" Content="" Padding="12,8" Margin="0,0,0,6"/>
                   </WrapPanel>
@@ -9940,18 +9956,6 @@ $Xaml = @'
                           ToolTip="Optional: prepare common shaders ahead of time for your current victory-settings.txt without starting the game"/>
                 </Grid>
               </Border>
-              <!-- Where the chosen engine keeps its shaders (Update-ShaderFolderUi). -->
-              <Border x:Name="ShaderFolderBox" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0" Visibility="Collapsed">
-                <Grid>
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
-                    <TextBlock x:Name="ShaderFolderTitle" FontSize="14" FontWeight="SemiBold" Foreground="#E9ECF2"/>
-                    <TextBlock x:Name="ShaderFolderText" Style="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                  </StackPanel>
-                  <Button x:Name="ShaderFolderBtn" Grid.Column="1" Padding="12,6" VerticalAlignment="Center"/>
-                  <Button x:Name="ShaderFolderUsualBtn" Grid.Column="2" Style="{StaticResource GhostBtn}" Padding="12,6" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                </Grid>
-              </Border>
               <Border x:Name="PrebuildPrefBox" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0">
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -10200,21 +10204,21 @@ $Xaml = @'
                 <Border x:Name="PbDiskWarnBox" Style="{StaticResource WarnCard}" Visibility="Collapsed" Margin="0,0,0,12">
                   <TextBlock x:Name="PbDiskWarnText" TextWrapping="Wrap" FontSize="12.5" Foreground="#F1DDB8"/>
                 </Border>
+                <RadioButton x:Name="PbOptAll" Style="{StaticResource PrebuildOption}" GroupName="PrebuildChoice" Tag="all">
+                  <StackPanel>
+                    <TextBlock x:Name="PbOptAllTitle" Text="Build all shaders first" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PbOptAllDesc" Style="{StaticResource Muted}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap" Text="Smoothest: nothing is built while you play; about 7 minutes on this PC, once per driver or version change."/>
+                  </StackPanel>
+                </RadioButton>
                 <RadioButton x:Name="PbOptCommon" Style="{StaticResource PrebuildOption}" GroupName="PrebuildChoice" Tag="common" IsChecked="True">
                   <StackPanel>
                     <WrapPanel VerticalAlignment="Center">
-                      <TextBlock x:Name="PbOptCommonTitle" Text="Build the common ones (enough for playing)" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="PbOptCommonTitle" Text="Build the common ones" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
                       <Border Style="{StaticResource PillAccent}" Margin="10,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="RECOMMENDED" Style="{StaticResource PillText}"/>
                       </Border>
                     </WrapPanel>
-                    <TextBlock x:Name="PbOptCommonDesc" Style="{StaticResource Muted}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap" Text=""/>
-                  </StackPanel>
-                </RadioButton>
-                <RadioButton x:Name="PbOptAll" Style="{StaticResource PrebuildOption}" GroupName="PrebuildChoice" Tag="all">
-                  <StackPanel>
-                    <TextBlock x:Name="PbOptAllTitle" Text="Build every shader (not needed for playing)" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PbOptAllDesc" Style="{StaticResource Muted}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap" Text=""/>
+                    <TextBlock x:Name="PbOptCommonDesc" Style="{StaticResource Muted}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap" Text="about 2 minutes: what a normal session uses; the rest when first seen."/>
                   </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="PbOptNow" Style="{StaticResource PrebuildOption}" GroupName="PrebuildChoice" Tag="now">
@@ -10226,7 +10230,7 @@ $Xaml = @'
                 <CheckBox x:Name="PbRememberChk" Style="{StaticResource DarkCheck}" Margin="2,4,0,16" Content="Remember my choice (changeable in Settings)"/>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <TextBlock Text="Runs at below-normal priority." Style="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                  <TextBlock Text="Runs at below-normal priority leaving CPU cores free." Style="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
                   <Button x:Name="PbCancelBtn" Grid.Column="1" Content="Cancel" Padding="18,9" Margin="0,0,10,0"/>
                   <Button x:Name="PbContinueBtn" Grid.Column="2" Style="{StaticResource AccentBtn}" Content="Continue" Padding="22,9"/>
                 </Grid>
@@ -10615,6 +10619,7 @@ $script:SuiteCheckBusy = $false
 # Looks for a newer camera suite. -Daily: at most once a day (the start of the launcher).
 function Start-CameraSuiteCheck([switch]$Daily) {
     if ($script:SuiteCheckBusy -or $script:ReadOnlyMode -or $Snapshot -or $SelfTest) { return }
+    if (Test-IsTestBuild $script:XiaohuVersion) { return }
     if ($Daily) {
         # Who does not have it, or has it off, is not asked about it; the page Mods tells of it.
         if (-not (Test-CameraSuiteOn (Get-EntriesKeyMap (Read-SettingsFile (Get-SettingsPath))))) { return }
@@ -10646,7 +10651,7 @@ function Start-CameraSuiteCheck([switch]$Daily) {
 function Start-CameraSuiteUpdate {
     if ($script:UpdateBusy) { Set-Status 'An update check or install is already in progress.'; return }
     if ($script:ReadOnlyMode -or $Snapshot -or $SelfTest) { return }
-    if ($null -eq $script:SuiteNews -or -not $script:SuiteNews.HasUpdate) { return }
+    if ($null -eq $script:SuiteNews -or -not $script:SuiteNews.HasUpdate -or (Test-IsTestBuild $script:XiaohuVersion)) { return }
     $offer = $script:SuiteNews.Offer
     if (@(Get-GameProcesses -IncludeBuilds).Count -gt 0) {
         $msg = 'The camera suite cannot be updated while the game is running. Close it first.'
@@ -11282,7 +11287,7 @@ function Update-GlanceStrip {
             if ($r.Hags -eq 'off' -and $r.NeedsHags -and (Test-ModeFrameGen $script:Mode)) { $issues++ }
             if ($r.Avx2 -eq 'no') { $issues++ }
             if (-not $r.D3d12) { $issues++ }
-            if (($r.NvHeap -and $r.NvHeap.NeedsFix) -or ($r.NativeHeap -and $r.NativeHeap.Low)) { $issues++ }
+            if ($r.NvHeap -and $r.NvHeap.NeedsFix) { $issues++ }
             if ((-not $r.NoDlss) -and (-not $r.Dlss)) { $issues++ }
             if (($r.NeedsFsr -or $r.NoDlss) -and (-not $r.Fsr)) { $issues++ }
             if ($issues -gt 0) {
@@ -11387,6 +11392,10 @@ function Start-UpdateCheck([switch]$Manual) {
         }
         return
     }
+    if (Test-IsTestBuild $localVer) {
+        if ($Manual) { Set-Status "Xiaohu v$localVer is a test build for Radeon cards: it takes no updates. The normal version is a package of its own." }
+        return
+    }
     if (-not $Manual) {
         $ini = Read-LauncherIni $script:SettingsDir
         if (-not (Test-ShouldAutoCheckUpdate $ini ([DateTime]::UtcNow)) -and -not (Test-UpdateUnfinished $repo)) { return }
@@ -11469,7 +11478,7 @@ function Start-UpdateProgressTimer {
 function Start-UpdateInstall {
     if ($script:UpdateBusy) { return }
     if ($script:ReadOnlyMode -or $Snapshot -or $SelfTest) { return }
-    if (-not $script:UpdateState -or -not $script:UpdateState.HasUpdate) { return }
+    if (-not $script:UpdateState -or -not $script:UpdateState.HasUpdate -or (Test-IsTestBuild $script:XiaohuVersion)) { return }
     # The second engine is a game too; what it compiles behind a closed game is asked to end while the package is fetched.
     $natRuns = [bool]$script:EngineBusy
     if ($script:NativeScriptReady -and -not $natRuns) {
@@ -11588,13 +11597,6 @@ function Update-ModeVisuals {
     if ($script:Engine -eq 'native') {
         $ui.PlayNote.Text = Get-NativeText 'now_native' @() (Get-AskLanguage)
         if (Test-NativeModeCut $script:Mode (Get-NativeCardMB)) { $ui.PlayNote.Text = "$($ui.PlayNote.Text) $(Get-NativeText 'mode_cut' @([int][Math]::Round((Get-NativeCardMB) / 1024.0)) (Get-AskLanguage))" }
-        # (Said, and who counts stays as it is: what the player chose by name goes before the page.)
-        try {
-            $menu = Read-VictorySettingsMap (Get-SettingsPath)
-            $note = Get-NativeSizeNote $script:Mode ([bool]($script:ModeFromUser -or $script:ModeSaved)) (Get-NativeKeptSize $menu (Get-NativePlace $menu $repo)) $(if ($script:Readings) { "$($script:Readings.GpuName)" } else { '' }) (Get-NativeCardMB) (Get-NativeScreen)
-            if ($note) { $ui.PlayNote.Text = "$($ui.PlayNote.Text) $(Get-NativeText $note.Key $note.With (Get-AskLanguage))" }
-        } catch { }
-        try { $menu = Read-VictorySettingsMap (Get-SettingsPath); $kept = Get-NativeKeptScale $menu (Get-NativePlace $menu $repo); if ($kept) { $ui.PlayNote.Text = "$($ui.PlayNote.Text) $(Get-NativeText 'scale_kept' @($kept) (Get-AskLanguage))" } } catch { }
     }
     if (Get-Command Show-NeuralNote -ErrorAction SilentlyContinue) { Show-NeuralNote }
     Update-GlanceStrip
@@ -11799,7 +11801,7 @@ function Start-ShaderStatusRefresh {
     Start-Background $ReadShaders @($scripts, $repo, (Join-Path $script:SettingsDir $SettingsName), ($script:Mode -eq '16'), (Get-ReadGpuName)) { param($s, $err) Show-ShaderStatus $s }
 }
 
-function Show-NvidiaHeapStatus($nv, [bool]$HasExe = $true, [int64]$CardMB = 0, $NativeHeap = $null) {
+function Show-NvidiaHeapStatus($nv, [bool]$HasExe = $true, [int64]$CardMB = 0) {
     $targetMB = if (Get-Command Get-RecommendedNvidiaShaderHeapMB -ErrorAction SilentlyContinue) {
         Get-RecommendedNvidiaShaderHeapMB $CardMB
     } elseif ($CardMB -gt 0 -and $CardMB -lt 7000) {
@@ -11848,22 +11850,6 @@ function Show-NvidiaHeapStatus($nv, [bool]$HasExe = $true, [int64]$CardMB = 0, $
         $ui.NvHeapFixBtn.Content = "Fix Shader Heap ($targetLabel)"
         $ui.NvHeapFixBtn.IsEnabled = $true
         $ui.NvHeapActions.Visibility = 'Visible'
-        return
-    }
-    # Classic's is right, Native's is not. (Where both are small the button above does both.)
-    if ($nv.Checked -and -not $nv.NeedsFix -and $nv.HeapMB -ge 1024 -and $NativeHeap -and $NativeHeap.Checked -and $NativeHeap.Low) {
-        $nativeOf = if (-not $NativeHeap.Ours) { $NativeHeap.Profile } else { $NativeHeap.Other }
-        if (-not $nativeOf) {
-            Set-Row 'NvHeap' 'warn' "$($NativeHeap.HeapMB) MiB for Native (default - fix recommended)" "Classic has its $([int]$nv.HeapMB) MiB; Native (nxiaohu.exe) can crash after a while with so little. Click below once (UAC prompt) to raise it to $targetMB MiB."
-            $ui.NvHeapFixBtn.Style = $ui.RootBorder.FindResource('AccentBtn')
-            $ui.NvHeapFixBtn.Content = "Fix Shader Heap ($targetLabel)"
-            $ui.NvHeapFixBtn.IsEnabled = $true
-            $ui.NvHeapActions.Visibility = 'Visible'
-        } else {
-            Set-Row 'NvHeap' 'warn' "$($NativeHeap.HeapMB) MiB for Native (NVIDIA profile `"$nativeOf`" in the way)" "Not changed automatically: NVIDIA has our program under `"$nativeOf`", another program's entry. Double-click Fix-NVIDIA-ShaderHeap.cmd: it asks first."
-            $ui.NvHeapActions.Visibility = 'Collapsed'
-            $ui.NvHeapFixBtn.IsEnabled = $false
-        }
         return
     }
     if ($nv.Checked -and -not $nv.NeedsFix -and $nv.HeapMB -ge 1024) {
@@ -12015,7 +12001,7 @@ function Show-Readings($r, $err) {
     if ($r.NoRtAdvice) { $gpuSub += $r.NoRtAdvice; $gpuState = 'warn' }
     if ($r.GpuName) { Set-Row 'Gpu' $gpuState $r.GpuName ($gpuSub -join '; ') } else { Set-Row 'Gpu' 'none' 'not read' ($gpuSub -join '; ') }
     # NVIDIA Shader Heap
-    Show-NvidiaHeapStatus $r.NvHeap ([bool]$r.Built) ([int64]$r.CardMB) $r.NativeHeap
+    Show-NvidiaHeapStatus $r.NvHeap ([bool]$r.Built) ([int64]$r.CardMB)
     # Pipeline LRU cap eligibility (NVIDIA GPU + SSD shader cache folder)
     $pipeElig = if (Get-Command Get-PipelineLruCapEligibility -ErrorAction SilentlyContinue) {
         Get-PipelineLruCapEligibility -GpuName ([string]$r.GpuName) -CacheSsd $r.CacheSsd
@@ -12718,7 +12704,6 @@ function Update-SettingsUi([switch]$IfChanged) {
     $script:SetStamp = $stamp
     $ui.SetPath.Text = $path
     Update-EngineUi $entries
-    if ($script:NativeScriptReady) { try { Update-ShaderFolderUi } catch { $ui.ShaderFolderBox.Visibility = 'Collapsed' } }
     if ($script:F1Schema) { Sync-F1ControlsFromEntries $entries }
     $t = New-Object Data.DataTable
     foreach ($c in 'Raw', 'Name', 'Shown', 'Kind', 'Note') { [void]$t.Columns.Add($c) }
@@ -13603,11 +13588,7 @@ function Show-PrepareShadersDialog {
 function Set-OverlayShaderEnv([Diagnostics.ProcessStartInfo]$Psi, [string]$SettingsPath) {
     if (-not (Get-Command Set-ShaderKeyEnv -ErrorAction SilentlyContinue)) { return }
     Set-ShaderKeyEnv $Psi $SettingsPath $repo -Ram16:($script:Mode -eq '16') -GpuName (Get-ReadGpuName)
-    # (Behind a build that took the PC down: few threads. Both builds of the window come through here.)
-    $script:PbGentle = Get-GentleBuild (Get-XiaohuLogsDir) (Read-VictorySettingsMap $SettingsPath) $repo
-    if ($script:PbGentle) { $set = Get-GentleEnv $script:PbGentle; foreach ($k in $set.Keys) { $Psi.EnvironmentVariables[$k] = $set[$k] } }
 }
-$script:PbGentle = 0
 
 # Why no shader build can run on this PC, as play-foxhound.ps1 asks before it starts one: '' to go on. From what This PC
 # has read already, so nothing waits.
@@ -13732,13 +13713,12 @@ function Start-PrepareShadersOverlay {
             $pbResumed = [bool]($st -and (-not $st.DriverChanged) -and [int]$st.WarmCount -gt 0)
             $pbResumedFrom = if ($pbResumed) { [int]$st.WarmCount } else { 0 }
             $pbResumedTotal = if ($st -and [int]$st.ListedTotal -gt 0) { [int]$st.ListedTotal } else { 8600 }
-            $script:PbLogger = New-ShaderBuildLogger -LogsDir $pbLogsDir -Scope 'common' -Threads $(if ($script:PbGentle) { $script:PbGentle } else { [Environment]::ProcessorCount }) -Version $pbVer -Resumed $pbResumed -ResumedFrom $pbResumedFrom -ResumedTotal $pbResumedTotal -StartedAt $script:PbStartedAt
+            $script:PbLogger = New-ShaderBuildLogger -LogsDir $pbLogsDir -Scope 'common' -Threads ([Environment]::ProcessorCount) -Version $pbVer -Resumed $pbResumed -ResumedFrom $pbResumedFrom -ResumedTotal $pbResumedTotal -StartedAt $script:PbStartedAt
         }
     } catch { $script:PbLogger = $null }
 
     $ui.PbProgTitle.Text = 'Preparing shaders (optional)...'
     $ui.PbProgSub.Text = 'Running at below-normal priority (capped under ~half of RAM). Does not start the game when done.'
-    if ($script:PbGentle) { $ui.PbProgSub.Text = Get-StartText 'build_gently' }
     $ui.PbProgBar.Value = 0
     $script:PbTranslateSeen = $false
     $ui.PbProgCount.Text = 'Starting...'
@@ -14151,13 +14131,12 @@ function Start-PrebuildOverlay([string]$Choice) {
             $pbResumed = [bool]($st -and (-not $st.DriverChanged) -and [int]$st.WarmCount -gt 0)
             $pbResumedFrom = if ($pbResumed) { [int]$st.WarmCount } else { 0 }
             $pbResumedTotal = if ($st -and [int]$st.ListedTotal -gt 0) { [int]$st.ListedTotal } else { 0 }
-            $script:PbLogger = New-ShaderBuildLogger -LogsDir $pbLogsDir -Scope $(if ($wantAll) { 'all' } else { 'common' }) -Threads $(if ($script:PbGentle) { $script:PbGentle } else { [Environment]::ProcessorCount }) -Version $pbVer -Resumed $pbResumed -ResumedFrom $pbResumedFrom -ResumedTotal $pbResumedTotal -StartedAt $script:PbStartedAt
+            $script:PbLogger = New-ShaderBuildLogger -LogsDir $pbLogsDir -Scope $(if ($wantAll) { 'all' } else { 'common' }) -Threads ([Environment]::ProcessorCount) -Version $pbVer -Resumed $pbResumed -ResumedFrom $pbResumedFrom -ResumedTotal $pbResumedTotal -StartedAt $script:PbStartedAt
         }
     } catch { $script:PbLogger = $null }
 
     $ui.PbProgTitle.Text = if ($wantAll) { 'Building all shaders...' } else { 'Building common shaders...' }
-    $ui.PbProgSub.Text = 'Running at below-normal priority. The game starts by itself when done.'
-    if ($script:PbGentle) { $ui.PbProgSub.Text = Get-StartText 'build_gently' }
+    $ui.PbProgSub.Text = 'Running at below-normal priority (leaving CPU cores free). The game starts by itself when done.'
     $ui.PbProgBar.Value = 0
     $script:PbTranslateSeen = $false
     $ui.PbProgCount.Text = 'Starting...'
@@ -14357,7 +14336,7 @@ function Start-Game {
     if (Get-Command Skip-Wish -ErrorAction SilentlyContinue) { Skip-Wish }
     if ($script:NativeScriptReady -and (Get-Command Get-ChosenEngine -ErrorAction SilentlyContinue)) {
         # Chosen, and its program is gone: said, and not Classic in silence.
-        if (-not $script:EngineForced -and (Get-EngineChoice (Read-VictorySettingsMap (Get-SettingsPath))) -eq 'native' -and -not (Get-NativeExe $repo)) {
+        if (($script:EngineForced -eq 'native' -or (-not $script:EngineForced -and (Get-EngineChoice (Read-VictorySettingsMap (Get-SettingsPath))) -eq 'native')) -and -not (Get-NativeExe $repo)) {
             Show-EngineFail 'fail_start' (Get-NativeText 'pc_files' @((Get-NativeMissingFiles $repo) -join ', ') (Get-AskLanguage)); return
         }
         if ((Get-ChosenEngine) -eq 'native') { Start-NativeGame; return }
@@ -14441,6 +14420,9 @@ $GameTimer.Add_Tick({
 
 $script:Engine = 'classic'          # what PLAY starts now
 $script:EngineForced = ''           # 'classic' after a way back that could not be saved: it counts for this window
+$script:EngineLost = $false         # Classic for this window because Native lost a Radeon in its last run
+$script:EngineTry = $null           # what a starter file of the Radeon test asks for: Native, for this window alone
+if ($script:NativeScriptReady -and -not $SelfTest -and -not $Snapshot) { $script:EngineTry = Get-NativeTry; if ($script:EngineTry) { $script:EngineForced = 'native' } }
 $script:EngineSyncing = $false
 $script:EngineBusy = $false         # from PLAY until its game has ended or its start has failed
 $script:EngineFailLog = ''
@@ -14479,7 +14461,7 @@ function Update-EngineUi($Entries = $null) {
         [Windows.Automation.AutomationProperties]::SetName($ui.EngineNative, "$(& $t 'title'): $(& $t 'native')")
         $script:EngineSyncing = $true
         try { $ui.EngineClassic.IsChecked = -not $native; $ui.EngineNative.IsChecked = $native } finally { $script:EngineSyncing = $false }
-        $about = & $t $(if ($native) { 'about_native' } else { 'about_classic' })
+        $about = & $t $(if (-not $native) { 'about_classic' } elseif (-not $script:EngineTry) { 'about_native' } elseif ($script:EngineTry.XIAOHU_NATIVE_RAY_TRACING -eq 'off') { 'try_rays_off' } else { 'try_rays_on' })
         $ui.EngineSavesBtn.Visibility = 'Collapsed'
         if ($native) {
             $menu = Read-VictorySettingsMap (Get-SettingsPath)
@@ -14509,62 +14491,16 @@ function Update-EngineUi($Entries = $null) {
             $ui[$n].ToolTip = if ($only) { $only } else { $script:EngineTips[$n] }
             [Windows.Controls.ToolTipService]::SetShowOnDisabled($ui[$n], $true)
         }
-        # (Greyed, they would only look broken: they say who does that work here.)
-        foreach ($n in 'PlayPrepareBtn', 'PreloadBtn', 'SetPreloadBtn') {
-            $b = $ui[$n]; if (-not $b) { continue }
-            if (-not $script:PrepareWords) { $script:PrepareWords = @{} }
-            if (-not $script:PrepareWords.ContainsKey($n)) { $script:PrepareWords[$n] = @{ Text = $b.Content; Tip = $(if ($n -eq 'PlayPrepareBtn') { $script:EngineTips[$n] } else { $b.ToolTip }); Name = [Windows.Automation.AutomationProperties]::GetName($b) } }
-            $w = if ($only) { $x = Get-NativeText 'prepare_play' @() (Get-AskLanguage); @{ Text = $x; Tip = (Get-NativeText 'prepare_play_tip' @() (Get-AskLanguage)); Name = $x } } else { $script:PrepareWords[$n] }
-            $b.Content = $w.Text; $b.ToolTip = $w.Tip; [Windows.Automation.AutomationProperties]::SetName($b, $w.Name)
-            [Windows.Controls.ToolTipService]::SetShowOnDisabled($b, $true)
-        }
         if ($ui.FlipCoverChk) { $ui.FlipCoverChk.IsEnabled = $script:Engine -ne 'native' }
         Set-LaunchButtonsEnabled $script:LaunchEnabled
         Update-ModeVisuals
     }
 }
 
-# The row "Shader folder" of the settings page, for the engine that is chosen.
-function Get-ShaderFolderNow {
-    $place = Get-NativePlace (Read-VictorySettingsMap (Get-SettingsPath)) $repo
-    return $(if ($script:Engine -eq 'native') { $place.Cache } else { $place.ClassicCache })
-}
-function Update-ShaderFolderUi {
-    $ui.ShaderFolderBox.Visibility = 'Visible'
-    $lang = Get-AskLanguage
-    $ui.ShaderFolderTitle.Text = Get-NativeText 'shader_folder' @() $lang
-    $ui.ShaderFolderText.Text = Get-NativeText 'shader_about' @((Get-NativeText $script:Engine @() $lang), (Get-ShaderFolderNow)) $lang
-    foreach ($b in @('ShaderFolderBtn', 'shader_browse'), @('ShaderFolderUsualBtn', 'shader_usual')) {
-        $w = Get-NativeText $b[1] @() $lang; $ui[$b[0]].Content = $w
-        [Windows.Automation.AutomationProperties]::SetName($ui[$b[0]], "$($ui.ShaderFolderTitle.Text): $w")
-        $ui[$b[0]].IsEnabled = -not $script:ReadOnlyMode
-    }
-    $said = Read-VictorySettingsMap (Get-SettingsPath)
-    $ui.ShaderFolderUsualBtn.Visibility = if (@($(if ($script:Engine -eq 'native') { 'XIAOHU_NATIVE_CACHE_DIR' } else { 'XIAOHU_CACHE_DIR', 'VICTORY_CACHE_DIR' }) | Where-Object { "$($said[$_])".Trim() }).Count) { 'Visible' } else { 'Collapsed' }
-}
-# Writes the folder into victory-settings.txt; '' takes the line out: the usual place. The old folder stays as it is.
-function Set-ShaderFolder([string]$Folder) {
-    if ($script:ReadOnlyMode -or $script:EngineBusy -or -not $script:LaunchEnabled) { return }
-    $lang = Get-AskLanguage; $NativeLanguage = $lang; $native = $script:Engine -eq 'native'
-    $may = Test-ShaderFolder $script:Engine $Folder (Read-VictorySettingsMap (Get-SettingsPath)) $repo (Get-NativeGameDir)
-    if ($may.Why) { $ui.SetStatus.Text = $may.Why; Set-Status $may.Why; return }
-    $was = Get-ShaderFolderNow
-    if ($may.Path -and $may.Path -ieq "$was".TrimEnd('\')) { return }
-    $names = if ($native) { @('XIAOHU_NATIVE_CACHE_DIR') } else { @('XIAOHU_CACHE_DIR', 'VICTORY_CACHE_DIR') }
-    Invoke-SettingsChange {
-        param($e)
-        foreach ($n in $names) { while (Remove-SettingEntry $e '' $n) { } }
-        if ($may.Path) { [void](Set-SettingEntry $e $names[0] $may.Path) }
-        ''
-    } $names
-    if ($script:SettingsSaved) { $ui.SetStatus.Text = Get-NativeText 'shader_saved' @((Get-NativeText $script:Engine @() $lang), (Get-ShaderFolderNow), $was) $lang }
-    Set-Status $ui.SetStatus.Text
-}
-
 # The memory of the card Native draws with: as its last start found it, else the card This PC shows where that is NVIDIA's.
 function Get-NativeCardMB {
     if ($script:CardMBSeen) { return $script:CardMBSeen }
-    if ($script:Readings -and (Test-NvidiaCard "$($script:Readings.GpuName)")) { return [int64]$script:Readings.CardMB }
+    if ($script:Readings -and ((Test-NvidiaCard "$($script:Readings.GpuName)") -or ($script:EngineTry -and (Test-AmdCard "$($script:Readings.GpuName)")))) { return [int64]$script:Readings.CardMB }
     return [int64]0
 }
 
@@ -14585,7 +14521,16 @@ function Set-EngineRowNote($Rec, $Item) {
 function Set-Engine([string]$To) {
     if ($script:ReadOnlyMode -or $script:EngineBusy) { Update-EngineUi; return }
     $script:EngineForced = ''
+    if ($script:EngineLost) { $script:EngineLost = $false; Hide-EngineFail }
     $lang = Get-AskLanguage
+    if ($script:EngineTry) {
+        # (A test's window writes no choice down.)
+        $script:EngineForced = $To
+        Update-EngineUi
+        if ($To -eq 'classic') { Hide-EngineFail }
+        Set-Status (Get-NativeText "now_$To" @() $lang)
+        return
+    }
     if ((Get-EngineChoice (Read-VictorySettingsMap (Get-SettingsPath))) -ne $To) {
         Invoke-SettingsChange {
             param($e)
@@ -14608,17 +14553,19 @@ function Set-Engine([string]$To) {
 function Hide-EngineFail { $ui.EngineFailCard.Visibility = 'Collapsed' }
 
 # A start that went wrong: why, where its log is, and Classic with one click.
-function Show-EngineFail([string]$Title, [string]$Why = '', [string]$Log = '') {
+function Show-EngineFail([string]$Title, [string]$Why = '', [string]$Log = '', [switch]$CanPlayAnyway) {
     $lang = Get-AskLanguage
     $script:EngineFailLog = $Log
     $held = Get-NativeScannerHint $Why $repo $lang
     if ($held) { $Why = "$Why`n$held" }
     $ui.EngineFailTitle.Text = Get-NativeText $Title @() $lang
-    $ui.EngineFailText.Text = (@($(if ($Why) { $Why } else { Get-NativeText 'fail_unknown' @() $lang }), $(if ($Log) { Get-NativeText 'fail_log' @($Log) $lang })) -join "`n").Trim()
-    foreach ($b in @('EngineFailClassicBtn', 'use_classic'), @('EngineFailAgainBtn', 'again'), @('EngineFailLogBtn', 'show_log'), @('EngineFailCloseBtn', 'close')) {
+    $ask = if ($CanPlayAnyway) { Get-NativeText 'fail_no_pipes' @() $lang } else { '' }
+    $ui.EngineFailText.Text = (@($(if ($Why) { $Why } else { Get-NativeText 'fail_unknown' @() $lang }), $ask, $(if ($Log) { Get-NativeText 'fail_log' @($Log) $lang }) | Where-Object { $_ }) -join "`n").Trim()
+    foreach ($b in @('EngineFailClassicBtn', 'use_classic'), @('EngineFailAgainBtn', $(if ($CanPlayAnyway) { 'go_on_prepare' } else { 'again' })), @('EngineFailPlayBtn', 'play_anyway'), @('EngineFailLogBtn', 'show_log'), @('EngineFailCloseBtn', 'close')) {
         $ui[$b[0]].Content = Get-NativeText $b[1] @() $lang
         [Windows.Automation.AutomationProperties]::SetName($ui[$b[0]], [string]$ui[$b[0]].Content)
     }
+    $ui.EngineFailPlayBtn.Visibility = if ($CanPlayAnyway) { 'Visible' } else { 'Collapsed' }
     $ui.EngineFailLogBtn.Visibility = if ($Log) { 'Visible' } else { 'Collapsed' }
     $ui.EngineFailCard.Visibility = 'Visible'
     $ui.EngineFailCard.UpdateLayout()
@@ -14636,19 +14583,41 @@ function Set-NativeStartMark([bool]$On) {
         Write-LauncherIni $script:SettingsDir $h
     } catch { }
 }
-# The same for its setup (native_build): 'running' or 'gentle' and since when; '' takes it out.
-function Set-NativeBuildMark([string]$Word) {
+# Kept in launcher.ini as long as the last start of Native drew with a Radeon.
+function Set-NativeRadeonMark([bool]$On) {
     if ($script:ReadOnlyMode -or $SelfTest) { return }
     try {
         $h = Read-LauncherIni $script:SettingsDir
-        if (-not $Word -and -not $h.ContainsKey($NativeBuildKey)) { return }
-        if ($Word) { $h[$NativeBuildKey] = "$Word $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))" } else { $h.Remove($NativeBuildKey) }
+        if ($On -eq ("$($h[$NativeRadeonKey])" -eq '1')) { return }
+        if ($On) { $h[$NativeRadeonKey] = '1' } else { $h.Remove($NativeRadeonKey) }
         Write-LauncherIni $script:SettingsDir $h
     } catch { }
+}
+# A Radeon that was lost in the last run of Native: PLAY starts Classic in this window, and it says so. No choice of the player's is
+# changed, and "Try again" starts Native. $true: it was so. $Why, $Log: what is known of it already.
+function Show-NativeCardLost([string]$Why = '', [string]$Log = '') {
+    if ($script:ReadOnlyMode -or $script:Engine -ne 'native') { return $false }
+    if ("$((Read-LauncherIni $script:SettingsDir)[$NativeRadeonKey])" -ne '1') { return $false }
+    $place = Get-NativePlace (Read-VictorySettingsMap (Get-SettingsPath)) $repo
+    if (-not (Test-NativeCardLost $place) -or (Test-NativeGameRunning (Get-NativeProcesses (Get-NativeExe $repo)))) { return $false }
+    $script:EngineForced = 'classic'
+    $script:EngineLost = $true
+    Update-EngineUi
+    if (-not $Log) { $Log = (Get-NativeReason $place).Log }
+    Show-EngineFail 'fail_last' "$(Get-NativeText 'card_lost' @() (Get-AskLanguage))$(if ($Why) { "`n$Why" })" $Log
+    return $true
+}
+# "Try again" after that: Native once more, in this window.
+function Reset-EngineLost {
+    if (-not $script:EngineLost) { return }
+    $script:EngineLost = $false
+    $script:EngineForced = if ($script:EngineTry) { 'native' } else { '' }
+    Update-EngineUi
 }
 function Show-LastNativeStart {
     if (-not $script:NativeScriptReady) { return }
     try {
+        if (Show-NativeCardLost) { Set-NativeStartMark $false; return }
         $mark = "$((Read-LauncherIni $script:SettingsDir)[$NativeStartKey])"
         if (-not $mark -or (Test-NativeGameRunning (Get-NativeProcesses (Get-NativeExe $repo)))) { return }
         Set-NativeStartMark $false
@@ -14672,10 +14641,9 @@ $LookAtPc = {
         $said = Test-NativePc $pc $room $Lang
         $nvidia = $said.Card -and (Test-NvidiaCard $said.Card.Name)
         return @{ Ok = $true; Stop = $said.Stop; Ask = @($said.Ask); CardMB = $(if ($said.Card) { [int64]$said.Card.MB } else { [int64]0 }); RamMB = $pc.RamMB
-            # (Named only where there are several and the player has named none. A number is no name: each engine counts its own way.)
-            Card = $(if ($nvidia -and "$($pc.Named)".Trim() -match '^(?:#?\d+)?$' -and $pc.Cards.Count -gt 1) { $said.Card.Name } else { '' })
+            Card = (Get-NativeCardToName $pc $said.Card); CardName = $(if ($said.Card) { $said.Card.Name } else { '' })
+            Radeon = [bool]($said.Card -and (Test-AmdCard $said.Card.Name)); Fsr = [bool]$pc.Fsr
             Model = $(if ($nvidia) { Get-NativeDlssModel $said.Card.Name } else { '' })
-            Size = $(if ($said.Card) { $s = Get-NativeScreen; Get-NativeFirstSize $said.Card.Name $said.Card.MB $s.W $s.H } else { '' })
             Heap = $(if ($nvidia -and -not $said.Stop) { Get-NativeHeap $Victory } else { $null }) }
     } catch { return @{ Ok = $false; Why = $_.Exception.GetBaseException().Message } }
 }
@@ -14755,11 +14723,11 @@ function Show-NativePanel([string]$lang) {
 }
 function Show-NativeProgress([hashtable]$State, [string]$Lang) {
     $t = Get-NativeProgressText $State $Lang
-    $ui.NatStep.Text = $t.What; $ui.NatHow.Text = $t.How; $ui.NatBar.Value = $State.Percent
+    $ui.NatStep.Text = $t.What; $ui.NatHow.Text = $t.How; $ui.NatAbout.Text = "$(if ($script:Nat) { $script:Nat.CardSaid }) $($t.About)".Trim(); $ui.NatBar.Value = $State.Percent
 }
 
 # PLAY with the second engine: what it needs is looked at first, then its folder, then its setup, then the game.
-function Start-NativeGame {
+function Start-NativeGame([switch]$SkipPrepare) {
     if ($script:EngineBusy) { return }
     $lang = Get-AskLanguage
     $NativeLanguage = $lang   # (for what is asked for its words further in)
@@ -14774,8 +14742,8 @@ function Start-NativeGame {
     if (-not $vram.Go) { return }
     Save-Mode
     Save-RenderScale
-    $script:Nat = @{ Exe = $exe; Place = $place; Game = $game; Menu = $menu; Play = @{}; Phase = 'look'; Proc = $null; Reads = $null; Lines = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]')
-        State = (New-NativeProgress); Stop = $false; Killed = $false; Said = ''; HeapSaid = ''; HeapRun = $null; Gentle = 0; StopAt = $null; Awake = 0.0; Tick = $null; Started = $null; Seen = $false; Stable = $false; WindowSince = $null; IdleSince = $null; LogBytes = [int64]-1; LogAt = $null; Cpu = -1.0; CpuAt = $null; Close = (Get-SavedCloseWhilePlaying $script:SettingsDir) }
+    $script:Nat = @{ Exe = $exe; Place = $place; Game = $game; Menu = $menu; Play = @{}; SkipPrepare = [bool]$SkipPrepare; Phase = 'look'; Proc = $null; Reads = $null; Lines = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]')
+        State = (New-NativeProgress); Stop = $false; Killed = $false; Said = ''; HeapSaid = ''; CardSaid = ''; StopAt = $null; Awake = 0.0; Tick = $null; Started = $null; Seen = $false; Stable = $false; WindowSince = $null; IdleSince = $null; LogBytes = [int64]-1; LogAt = $null; Cpu = -1.0; CpuAt = $null; Close = (Get-SavedCloseWhilePlaying $script:SettingsDir) }
     $script:EngineBusy = $true
     Set-LaunchButtonsEnabled $false
     Show-NativePanel $lang
@@ -14789,28 +14757,51 @@ function Start-NativeGame {
         if ($r.Stop) { Stop-NativeStart 'fail_start' $r.Stop; return }
         if (-not (Confirm-NativePc @($r.Ask))) { Stop-NativeStart ''; return }
         $script:CardMBSeen = [int64]$r.CardMB
-        $script:Nat.Play = @{ XIAOHU_NATIVE_CLASSIC_PLAY = (Get-NativePlayLine $script:Mode $script:RenderScale $r.CardMB $r.RamMB $r.Card $r.Model -Size $(if ($script:ModeFromUser -or $script:ModeSaved) { '' } else { "$($r.Size)" })) }
+        $script:Nat.Radeon = [bool]$r.Radeon
+        $script:Nat.Play = @{ XIAOHU_NATIVE_CLASSIC_PLAY = (Get-NativePlayLine $script:Mode $script:RenderScale $r.CardMB $r.RamMB $r.Card $r.Model $script:Nat.Radeon) }
+        if ($script:EngineTry -and $r.CardName) {
+            # The test says which card it takes, and hands it over as Native's own choice: neither Classic's nor one kept in Native's menu counts then.
+            if ($r.Card) { $script:Nat.Play['XIAOHU_NATIVE_ADAPTER'] = $r.Card }
+            $script:Nat.CardSaid = Get-NativeText 'try_card' @($r.CardName) (Get-AskLanguage)
+            $ui.NatAbout.Text = "$($script:Nat.CardSaid) $($ui.NatAbout.Text)"
+        }
+        # A Radeon without AMD's files: they are fetched only where the player says yes, by the file that does so for Classic.
+        if ($script:Nat.Radeon -and -not $r.Fsr) {
+            if (Confirm-NativeFsr) {
+                Start-Background $RunFsrFetch @((Join-Path $repo 'Get-AMD-FSR.cmd'), $repo) {
+                    param($f, $err)
+                    if (-not $script:Nat) { return }
+                    if (-not (Test-NativeFsr $repo $script:Nat.Menu)) { $script:Nat.HeapSaid = Get-NativeText 'fsr_none' @() (Get-AskLanguage) }
+                    Start-NativePrepare
+                }
+                return
+            }
+            $script:Nat.HeapSaid = Get-NativeText 'fsr_none' @() (Get-AskLanguage)
+        }
         # (In another program's entry it is never changed, only said.)
-        # (Nor is it asked for where another program's entry stands in the way: the tool would set nothing.)
-        if ($r.Heap -and $r.Heap.Low -and (-not $r.Heap.Ours -or $r.Heap.Other)) { $script:Nat.HeapSaid = Get-NativeHeapWhy $null $r.Heap (Get-AskLanguage) }
-        Save-NativeHeapKept $r.Heap $null
+        if ($r.Heap -and $r.Heap.Low -and -not $r.Heap.Ours) { $script:Nat.HeapSaid = Get-NativeText 'heap_failed' @() (Get-AskLanguage) }
         $mb = Get-RecommendedNvidiaShaderHeapMB $r.CardMB
         if (-not (Confirm-NativeHeap $r.Heap $mb)) { Start-NativePrepare; return }
         Start-Background $RunNvHeapFix @((Join-Path $repo 'Fix-NVIDIA-ShaderHeap.cmd'), $repo, $mb, (Resolve-VictoryBinary), $true) {
             param($f, $err)
             if (-not $script:Nat) { return }
-            $script:Nat.HeapRun = $(if ($f) { $f } else { @{ Code = -1; Output = "$err" } })
             # (The driver is asked again: what the tool says of itself is mostly about Classic's program.)
             Start-Background $ReadNativeHeap @($scripts, (Resolve-VictoryBinary)) {
                 param($heap, $err)
                 if (-not $script:Nat) { return }
-                # (Why, and not the same question again at the next start.)
-                if ($err -or -not $heap -or -not $heap.Checked -or $heap.Low) { $script:Nat.HeapSaid = Get-NativeHeapWhy $script:Nat.HeapRun $heap (Get-AskLanguage) }
-                Save-NativeHeapKept $heap $script:Nat.HeapRun
+                if ($err -or -not $heap -or -not $heap.Checked -or $heap.Low) { $script:Nat.HeapSaid = Get-NativeText 'heap_failed' @() (Get-AskLanguage) }
                 Start-NativePrepare
             }
         }
     }
+}
+# Whether AMD's files for FSR are to be fetched now. Asked at each start without them: nothing is kept.
+function Confirm-NativeFsr {
+    if (-not (Test-Path -LiteralPath (Join-Path $repo 'Get-AMD-FSR.cmd') -PathType Leaf)) { return $false }
+    $text = Get-NativeText 'ask_fsr' @() (Get-AskLanguage)
+    $script:EngineAsked = $text
+    if ($SelfTest) { return $false }
+    return [System.Windows.MessageBox]::Show($window, $text, $script:LauncherTitle, 'YesNo', 'Question') -eq 'Yes'
 }
 
 # One question for all that may go wrong. The same things are not asked twice (native_told in launcher.ini).
@@ -14826,21 +14817,15 @@ function Confirm-NativePc($Ask) {
     try { $h = Read-LauncherIni $script:SettingsDir; $h['native_told'] = $ids; Write-LauncherIni $script:SettingsDir $h } catch { }
     return $true
 }
-function Save-NativeHeapKept($Heap, $Run) {
-    try {
-        $h = Read-LauncherIni $script:SettingsDir; $was = "$($h['native_heap'])"; $now = Get-NativeHeapKept $was $Heap $Run $script:XiaohuVersion
-        if ($now -cne $was) { if ($now) { $h['native_heap'] = $now } else { $h.Remove('native_heap') }; Write-LauncherIni $script:SettingsDir $h }
-    } catch { }
-}
-# Whether NVIDIA's room for shaders is to be set for Native's program now. A No is kept (native_heap in launcher.ini) for this version, and so is a try that failed.
+# Whether NVIDIA's room for shaders is to be set for Native's program now. A No is kept (native_heap in launcher.ini).
 function Confirm-NativeHeap($Heap, [int]$MB) {
     $kept = ''; try { $kept = "$((Read-LauncherIni $script:SettingsDir)['native_heap'])" } catch { }
-    if ($SelfTest -or -not (Test-NativeHeapAsk $Heap $kept $script:XiaohuVersion)) { return $false }
+    if ($SelfTest -or -not (Test-NativeHeapAsk $Heap $kept)) { return $false }
     if (-not (Test-Path -LiteralPath (Join-Path $repo 'Fix-NVIDIA-ShaderHeap.cmd') -PathType Leaf)) { return $false }
     $lang = Get-AskLanguage
     $text = Get-NativeText 'ask_heap' @($Heap.HeapMB, $MB) $lang
     if ([System.Windows.MessageBox]::Show($window, $text, $script:LauncherTitle, 'YesNo', 'Question') -eq 'Yes') { return $true }
-    try { $h = Read-LauncherIni $script:SettingsDir; $h['native_heap'] = "no $($script:XiaohuVersion)".Trim(); Write-LauncherIni $script:SettingsDir $h } catch { }
+    try { $h = Read-LauncherIni $script:SettingsDir; $h['native_heap'] = 'no'; Write-LauncherIni $script:SettingsDir $h } catch { }
     return $false
 }
 
@@ -14850,14 +14835,17 @@ function Start-NativePrepare {
         param($r, $err)
         if (-not $script:Nat) { return }
         if ($err -or -not $r.Ok) { Stop-NativeStart 'fail_start' $(if ($err) { $err } else { $r.Why }); return }
-        $script:Nat.Said = "$(Get-CopyText $r.Copy (Get-AskLanguage)) $($script:Nat.HeapSaid)".Trim()
+        $script:Nat.Said = "$($script:Nat.CardSaid) $(Get-CopyText $r.Copy (Get-AskLanguage)) $($script:Nat.HeapSaid)".Trim()
         if ($script:Nat.Stop -or -not (Confirm-NativeCopy $r.Copy)) { Stop-NativeStart ''; return }
-        Start-NativeProgram 'setup'
+        if ($script:Nat.SkipPrepare) {
+            $script:Nat.Play['XIAOHU_NATIVE_PC_RENDER_PREPARE'] = 'later: the player started without compiling'
+            Start-NativeProgram 'run'
+        } else { Start-NativeProgram 'setup' }
     }
 }
 
 # Ends a start: '' was stopped by the player, else the title of what went wrong.
-function Stop-NativeStart([string]$Title, [string]$Why = '', [string]$Log = '') {
+function Stop-NativeStart([string]$Title, [string]$Why = '', [string]$Log = '', [switch]$CanPlayAnyway) {
     $NativeTimer.Stop()
     if ($script:Nat -and $script:Nat.Proc) { try { $script:Nat.Proc.Dispose() } catch { } }
     $script:Nat = $null
@@ -14868,7 +14856,7 @@ function Stop-NativeStart([string]$Title, [string]$Why = '', [string]$Log = '') 
     Set-GameState 'none' 'Game not running'
     Update-EngineUi
     if ($script:Minimized) { $script:Minimized = $false; $window.WindowState = 'Normal'; [void]$window.Activate() }
-    if ($Title) { Show-EngineFail $Title $Why $Log } else { Set-Status (Get-NativeText 'stopped' @() (Get-AskLanguage)) }
+    if ($Title) { Show-EngineFail $Title $Why $Log -CanPlayAnyway:$CanPlayAnyway } else { Set-Status (Get-NativeText 'stopped' @() (Get-AskLanguage)) }
 }
 
 function Stop-NativePreparing {
@@ -14881,19 +14869,12 @@ function Stop-NativePreparing {
 # Starts its program for 'setup' or 'run'; the timer reads and watches it.
 function Start-NativeProgram([string]$What) {
     $n = $script:Nat
-    if ($What -eq 'setup') {
-        # (Behind a setup that took the PC down: few threads. The number counts for making pipelines alone, not for playing.)
-        $mark = ''; try { if (-not $SelfTest) { $mark = "$((Read-LauncherIni $script:SettingsDir)[$NativeBuildKey])" } } catch { }
-        $n.Gentle = Get-NativeGentleThreads $mark $n.Menu $n.Place
-        if ($n.Gentle) { $n.Play['XIAOHU_NATIVE_PRELOAD_JOBS'] = "$($n.Gentle)"; $ui.NatAbout.Text = Get-StartText 'build_gently' }
-        Set-NativeBuildMark $(if ($n.Gentle) { 'gentle' } else { 'running' })
-    }
     try {
         $psi = New-NativeStart $n.Exe (Get-NativeArguments $What (Join-Path $n.Game 'game_scarlett_master.exe')) $n.Place $n.Game $n.Play $repo $n.Menu
         if ($n.Proc) { $n.Proc.Dispose() }
         $n.Phase = $What
         $n.State = New-NativeProgress
-        if ($What -eq 'run') { Set-NativeStartMark $true }
+        if ($What -eq 'run') { Set-NativeStartMark $true; Set-NativeRadeonMark ([bool]$n.Radeon) }
         $n.Started = Get-Date; $n.Tick = $n.Started; $n.Awake = 0.0
         $n.Proc = [Diagnostics.Process]::Start($psi)
         $n.Reads = Start-ProcessLineReads $n.Proc
@@ -14922,6 +14903,7 @@ $NativeTimer.Add_Tick({
             $line = ''
             while ($n.Lines.TryDequeue([ref]$line)) { Add-NativeLine $n.State $line $now }
             if ($n.Phase -eq 'setup') {
+                Update-NativeProgressClock $n.State $now
                 Show-NativeProgress $n.State (Get-AskLanguage)
                 if ($n.Stop -and -not $over -and -not $n.Killed) {
                     # (Asked to end by itself first; by force after 15 seconds.)
@@ -14932,12 +14914,10 @@ $NativeTimer.Add_Tick({
                 if (-not $over) { return }
                 $n.Read = $false
                 $end = Resolve-NativeSetupEnd $n.Proc.ExitCode $n.State ([bool]$n.Stop)
-                # (An end of its own. A gentle one that was not finished goes on gently.)
-                Set-NativeBuildMark $(if ($n.Gentle -and $end.Action -ne 'go') { 'gentle' } else { '' })
                 switch ($end.Action) {
                     'go' { Start-NativeProgram 'run' }
                     'stopped' { Stop-NativeStart '' }
-                    default { Stop-NativeStart 'fail_prepare' $end.Why (Get-NativeReason $n.Place $n.Started.AddSeconds(-5)).Log }
+                    default { Stop-NativeStart 'fail_prepare' $end.Why (Get-NativeReason $n.Place $n.Started.AddSeconds(-5)).Log -CanPlayAnyway:(Test-NativeCanSkipPrepare $n.Exe $n.Place) }
                 }
                 return
             }
@@ -14960,8 +14940,9 @@ $NativeTimer.Add_Tick({
                 'failed' {
                     $its = Split-NativeWhy $n.State
                     Stop-NativeStart $(if ($n.Seen) { 'fail_ended' } else { 'fail_start' }) $(if ($reason.Why) { $reason.Why } else { $its.Why }) $(if ($reason.Log) { $reason.Log } else { $its.Log })
+                    [void](Show-NativeCardLost $(if ($reason.Why) { $reason.Why } else { $its.Why }) $(if ($reason.Log) { $reason.Log } else { $its.Log }))
                 }
-                'ended' { Stop-NativeStart ''; Set-Status (Get-NativeText 'ended' @() $lang) }
+                'ended' { Stop-NativeStart ''; if (-not (Show-NativeCardLost)) { Set-Status (Get-NativeText 'ended' @() $lang) } }
                 default { Set-GameState 'warn' (Get-NativeText $(if (-not $n.Seen -and ($now - $n.Started).TotalSeconds -gt 90) { 'still_loading' } else { 'starting' }) @() $lang) }
             }
         } catch { Set-Status "Native: $($_.Exception.Message)" }
@@ -15159,8 +15140,10 @@ $ui.EngineClassic.Add_Checked({ if (-not $script:EngineSyncing) { Set-Engine 'cl
 $ui.EngineNative.Add_Checked({ if (-not $script:EngineSyncing) { Set-Engine 'native' } })
 $ui.EngineSavesBtn.Add_Click({ Start-NativeSavesAgain })
 $ui.NatStopBtn.Add_Click({ Stop-NativePreparing })
-$ui.EngineFailClassicBtn.Add_Click({ Hide-EngineFail; Set-Engine 'classic'; Start-Game })
-$ui.EngineFailAgainBtn.Add_Click({ Hide-EngineFail; Start-Game })
+# (After a lost Radeon Classic is chosen for this window already, and nothing is written down.)
+$ui.EngineFailClassicBtn.Add_Click({ Hide-EngineFail; if (-not $script:EngineLost) { Set-Engine 'classic' }; Start-Game })
+$ui.EngineFailAgainBtn.Add_Click({ Hide-EngineFail; Reset-EngineLost; Start-Game })
+$ui.EngineFailPlayBtn.Add_Click({ Hide-EngineFail; Reset-EngineLost; Start-NativeGame -SkipPrepare })
 $ui.EngineFailCloseBtn.Add_Click({ Hide-EngineFail })
 $ui.EngineFailLogBtn.Add_Click({ if ($script:EngineFailLog) { Open-Path (Split-Path $script:EngineFailLog -Parent) } })
 $ui.DriverPlayAnywayBtn.Add_Click({ Start-Game })
@@ -15436,16 +15419,6 @@ $ui.BackupsOpenBtn.Add_Click({
             Set-Status "Backups folder does not exist yet: $($p.BackupsDir)"
         }
     })
-$ui.ShaderFolderUsualBtn.Add_Click({ Set-ShaderFolder '' })
-$ui.ShaderFolderBtn.Add_Click({
-        try {
-            Add-Type -AssemblyName System.Windows.Forms
-            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dlg.Description = $ui.ShaderFolderText.Text
-            $dlg.ShowNewFolderButton = $true
-            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) { Set-ShaderFolder $dlg.SelectedPath }
-        } catch { Set-Status "Could not open folder picker: $($_.Exception.Message)" }
-    })
 $ui.SavesImportFolderBtn.Add_Click({
         try {
             Add-Type -AssemblyName System.Windows.Forms
@@ -15502,9 +15475,7 @@ $ui.NvHeapFixBtn.Add_Click({
         $ui.NvHeapFixBtn.IsEnabled = $false
         $ui.NvHeapFixBtn.Content = 'Applying...'
         Set-Status "Running Fix-NVIDIA-ShaderHeap.cmd (approve the UAC prompt to set $targetMB MiB)..."
-        # (Whoever presses this wants it: an earlier No at the start of Native is over.)
-        try { $h = Read-LauncherIni $script:SettingsDir; if ($h.ContainsKey('native_heap')) { $h.Remove('native_heap'); Write-LauncherIni $script:SettingsDir $h } } catch { }
-        Start-Background $RunNvHeapFix @($cmd, $repo, $targetMB, $fixExe, ($script:Engine -eq 'native')) {
+        Start-Background $RunNvHeapFix @($cmd, $repo, $targetMB, $fixExe) {
             param($res, $err)
             $ui.NvHeapFixBtn.Content = "Fix Shader Heap ($targetLabel)"
             if ($res -and $res.Ok) {
@@ -15872,22 +15843,9 @@ function Test-EngineParts([scriptblock]$check, [string]$Dir) {
         & $check ($ui.EngineBox.Visibility -eq 'Visible' -and $script:Engine -eq 'native' -and $ui.EngineNative.IsChecked -and -not $ui.PlayPrepareBtn.IsEnabled -and $ui.EngineAbout.Text -like '*many minutes*') "with it the row is there and says what the first start takes ($($ui.EngineAbout.Text))"
         $ui.EngineClassic.IsChecked = $true
         $a = "$(& $line)/$($script:Engine)/$($ui.PlayPrepareBtn.IsEnabled)"
-        $w1 = @('PlayPrepareBtn', 'PreloadBtn', 'SetPreloadBtn' | ForEach-Object { "$($ui[$_].Content)|$($ui[$_].ToolTip)" }) -join ' / '
         $ui.EngineNative.IsChecked = $true
-        $w2 = @('PlayPrepareBtn', 'PreloadBtn', 'SetPreloadBtn' | ForEach-Object { "$($ui[$_].Content)|$($ui[$_].IsEnabled)|$([Windows.Controls.ToolTipService]::GetShowOnDisabled($ui[$_]))" } | Select-Object -Unique) -join ' / '
-        $ui.EngineClassic.IsChecked = $true; $w3 = @('PlayPrepareBtn', 'PreloadBtn', 'SetPreloadBtn' | ForEach-Object { "$($ui[$_].Content)|$($ui[$_].ToolTip)" }) -join ' / '; $ui.EngineNative.IsChecked = $true
-        & $check ($w2 -ceq 'PLAY prepares Native|False|True' -and $w1 -ceq $w3 -and $w1 -notlike '*PLAY prepares Native*' -and @($w1 -split '\|\s*/').Count -eq 1) "with Native the greyed buttons say that PLAY prepares it, with Classic they are as before ($w2; $w3)"
         $b = "$(& $line)/$($script:Engine)"
         & $check ($a -ceq '/classic/True' -and $b -ceq 'XIAOHU_ENGINE=native/native' -and [IO.File]::ReadAllText((Get-SettingsPath)) -like "# mine*VICTORY_KEEP=1*") "one click each way, and nothing else in the file changes ($a, $b)"
-        # The shader folder of each engine: its own line, and nothing else in the file.
-        $lines = { @([IO.File]::ReadAllLines((Get-SettingsPath)) | Where-Object { $_ -match 'CACHE_DIR' }) -join '|' }
-        $sf = @(); $a1 = Join-Path $Dir 'new\one'; $a2 = Join-Path $Dir 'new\two'
-        Set-ShaderFolder $a1; $sf += (& $lines); $t1 = $ui.ShaderFolderText.Text; $u1 = $ui.ShaderFolderUsualBtn.Visibility
-        $ui.EngineClassic.IsChecked = $true; $u2 = $ui.ShaderFolderUsualBtn.Visibility
-        Set-ShaderFolder $a1; $sf += (& $lines); $why = $ui.SetStatus.Text
-        Set-ShaderFolder $a2; $sf += (& $lines); Set-ShaderFolder ''; $sf += (& $lines)
-        $ui.EngineNative.IsChecked = $true; Set-ShaderFolder ''; $sf += (& $lines)
-        & $check (($sf -join ' / ') -ceq "XIAOHU_NATIVE_CACHE_DIR=$a1 / XIAOHU_NATIVE_CACHE_DIR=$a1 / XIAOHU_NATIVE_CACHE_DIR=$a1|XIAOHU_CACHE_DIR=$a2 / XIAOHU_NATIVE_CACHE_DIR=$a1 / " -and $t1.Contains($a1) -and $why.Contains($a1) -and "$u1 $u2" -eq 'Visible Collapsed' -and [IO.Directory]::Exists($a1)) "the shader folder is written for the engine that is chosen, not into the other's, and taken back ($($sf -join ' / '); $why)"
         # The settings page.
         $script:F1Schema = ConvertFrom-F1SchemaJson (Get-SelfTestSchemaFixture)
         Build-F1SettingsUi (Read-SettingsFile (Get-SettingsPath))
@@ -15952,8 +15910,44 @@ function Test-EngineParts([scriptblock]$check, [string]$Dir) {
         & $check ($forced -eq 'classic' -and $ui.EngineClassic.IsChecked) 'Classic is one click away also where the settings file cannot be written'
         $script:EngineForced = ''
         Set-Engine 'classic'
+        # A Radeon lost in the last run: Classic for this window, said in words and written nowhere; "Try again" is Native.
+        Set-Engine 'native'
+        $lines = [IO.File]::ReadAllText((Get-SettingsPath))
+        $h = Read-LauncherIni $script:SettingsDir; $h[$NativeRadeonKey] = '1'; Write-LauncherIni $script:SettingsDir $h
+        $mark = Join-Path (Get-NativePlace (Read-VictorySettingsMap (Get-SettingsPath)) $repo).Title 'watch-the-card.txt'
+        [void][IO.Directory]::CreateDirectory((Split-Path $mark)); [IO.File]::WriteAllText($mark, '1')
+        $a = "$(Show-NativeCardLost)/$(Get-ChosenEngine)/$($ui.EngineClassic.IsChecked)/$($ui.EngineFailCard.Visibility)/$($ui.EngineFailText.Text -like "*$($NativeTestEnglish.card_lost)*")"
+        $ui.EngineNative.IsChecked = $true
+        $a += "/$(Get-ChosenEngine)/$($ui.EngineFailCard.Visibility)"
+        [void](Show-NativeCardLost 'a reason' 'C:\x\y.log')
+        $a += "/$($ui.EngineFailText.Text -like "*Classic now*a reason*y.log*")"
+        Hide-EngineFail; Reset-EngineLost
+        $a += "/$(Get-ChosenEngine)/$([IO.File]::ReadAllText((Get-SettingsPath)) -ceq $lines)"
+        $h.Remove($NativeRadeonKey); Write-LauncherIni $script:SettingsDir $h
+        $a += "/$(Show-NativeCardLost)"
+        [IO.File]::Delete($mark)
+        & $check ($a -ceq 'True/classic/True/Visible/True/native/Collapsed/True/native/True/False') "after a lost Radeon PLAY starts Classic and says so, and nothing is written down ($a)"
+        # The Radeon test build and the releases: neither is an update of the other, whichever is asked and however new it is.
+        $of = { param($local, $tag) $body = (@{ tag_name = $tag; name = $tag; draft = $false; prerelease = $false; html_url = 'https://github.com/x/y'; assets = @(foreach ($n in "Xiaohu-$tag.zip", "Xiaohu-$tag.zip.sig") { @{ name = $n; size = 5; browser_download_url = "https://github.com/x/y/$n" } }) } | ConvertTo-Json -Depth 5)
+            $u = Invoke-CheckReleaseUpdate -LocalVersion $local -HttpGet { @{ Ok = $true; Body = $body; Offline = $false; Error = '' } }; "$($u.Ok)$($u.HasUpdate)" }
+        $a = (@(@('4.0.1-amd1', 'v4.0.0'), @('4.0.1-amd1', 'v4.0.1'), @('4.0.1-amd1', 'v4.1.0'), @('4.0.1-amd1', 'v4.0.1-amd2'), @('4.0.0', 'v4.0.1-amd1'), @('4.0.1', 'v4.0.2-amd1'), @('4.0.0', 'v4.0.1')) | ForEach-Object { & $of $_[0] $_[1] }) -join ' '
+        $was3 = $script:XiaohuVersion; $script:XiaohuVersion = '4.0.1-amd1'; $script:UpdateState = @{ HasUpdate = $true; HasAssets = $true }
+        try { Start-UpdateInstall } finally { $script:XiaohuVersion = $was3; $script:UpdateState = $null }
+        $a += " $([bool]$script:UpdateBusy) $((Test-IsTestBuild '4.0.1-amd1')) $((Test-IsTestBuild '4.0.1')) $((Test-IsTestBuild '4.0.1-beta1')) $((Test-IsTestBuild ''))"
+        & $check ($a -ceq 'TrueFalse TrueFalse TrueFalse TrueFalse TrueFalse TrueFalse TrueTrue False True False False False') "the Radeon test build takes no release, and no release takes it ($a)"
+        # A starter file of the Radeon test: Native in this window, by no line of the settings.
+        Set-Engine 'classic'
+        $lines = [IO.File]::ReadAllText((Get-SettingsPath))
+        $script:EngineTry = @{ XIAOHU_NATIVE_RAY_TRACING = 'off' }; $script:EngineForced = 'native'
+        Update-EngineUi
+        $a = "$($script:Engine)/$($ui.EngineAbout.Text.StartsWith($NativeTestEnglish.try_rays_off, [StringComparison]::Ordinal))"
+        Set-Engine 'classic'; $a += "/$($script:Engine)"
+        Set-Engine 'native'; $a += "/$($script:Engine)/$([IO.File]::ReadAllText((Get-SettingsPath)) -ceq $lines)"
+        $script:EngineTry = $null; $script:EngineForced = ''
+        Update-EngineUi
+        & $check ($a -ceq 'native/True/classic/native/True' -and $script:Engine -eq 'classic') "a starter file chooses Native for its window alone ($a)"
     } finally {
-        $NativeTimer.Stop(); $script:Nat = $null; $script:EngineBusy = $false; $script:EngineForced = ''; $script:EngineLook = $null; $script:CardMBSeen = [int64]0
+        $NativeTimer.Stop(); $script:Nat = $null; $script:EngineBusy = $false; $script:EngineForced = ''; $script:EngineLost = $false; $script:EngineTry = $null; $script:EngineLook = $null; $script:CardMBSeen = [int64]0
         $script:repo = $was.Repo; $script:SettingsDir = $was.Dir; $script:Readings = $was.Readings; $script:F1Schema = $was.Schema
         foreach ($v in @('VICTORY_HOME', $was.Home), @('XIAOHU_DATA_DIR', $was.Data), @('XIAOHU_HOME', $was.XHome), @('XIAOHU_LANGUAGE', $was.Lang)) { [Environment]::SetEnvironmentVariable($v[0], $v[1]) }
         $script:Minimized = $false; $window.WindowState = 'Normal'; $script:EngineTable = $null
@@ -15994,7 +15988,7 @@ function Invoke-SelfTest {
     $ptArgs = foreach ($t in '--name=a b', 'a"b\', 'a\\"b', '\', '') { ConvertTo-ProgramArgument $t }
     & $check (($ptArgs -join '|') -ceq '"--name=a b"|"a\"b\\"|"a\\\\\"b"|"\\"|""') "a name reaches the program as it was typed ($($ptArgs -join '|'))"
     $need = @('EngineBox', 'EngineTitle', 'EngineClassic', 'EngineNative', 'EngineAbout', 'EngineSavesBtn', 'EngineFailCard', 'EngineFailTitle', 'EngineFailText', 'EngineFailClassicBtn', 'EngineFailAgainBtn', 'EngineFailLogBtn', 'EngineFailCloseBtn',
-        'PrebuildNativePanel', 'NatTitle', 'NatAbout', 'NatStep', 'NatBar', 'NatHow', 'NatStopBtn', 'NeuralNote', 'RootBorder', 'HeaderAppIcon', 'HeaderBrandText', 'VersionText', 'NavPlay', 'NavSystem', 'NavSaves', 'NavMods', 'NavController', 'NavSettings', 'NavReport', 'NavHelp', 'PlayBtn', 'PlayPrepareBtn', 'PlayReportQuickBtn', 'CheckBtn', 'SysRefreshBtn', 'RecTitle', 'RecUse', 'CheckList', 'ModeGrid',
+        'EngineFailPlayBtn', 'PrebuildNativePanel', 'NatTitle', 'NatAbout', 'NatStep', 'NatBar', 'NatHow', 'NatStopBtn', 'NeuralNote', 'RootBorder', 'HeaderAppIcon', 'HeaderBrandText', 'VersionText', 'NavPlay', 'NavSystem', 'NavSaves', 'NavMods', 'NavController', 'NavSettings', 'NavReport', 'NavHelp', 'PlayBtn', 'PlayPrepareBtn', 'PlayReportQuickBtn', 'CheckBtn', 'SysRefreshBtn', 'RecTitle', 'RecUse', 'CheckList', 'ModeGrid',
         'PrebuildPreparePanel', 'PrepEstTime', 'PrepDiskSpace', 'PrepRamCap', 'PrepSkipBtn', 'PrepStartBtn',
         'UpdateCheckBtn', 'UpdateBanner', 'UpdateBannerTitle', 'UpdateBannerSub', 'UpdateProgressBar', 'UpdateNowBtn', 'UpdateNotesBtn', 'UpdateLaterBtn',
         'StatusStripGrid', 'GlanceGpuBtn', 'GlanceGpuVal', 'GlanceShaderBtn', 'GlanceShaderVal', 'GlanceRamBtn', 'GlanceRamVal', 'GlanceFpsBtn', 'GlanceFpsVal',
@@ -16005,7 +15999,7 @@ function Invoke-SelfTest {
         'PageMods', 'ModsLoadToggle', 'ModsDisabledBanner', 'ModsFailBox', 'ModsFailTitle', 'ModsFailHost', 'ModsPathText', 'ModsOpenFolderBtn', 'ModsAddBtn', 'ModsRefreshBtn', 'ModsActionStatus', 'ModsCountText', 'ModsEmptyText', 'ModsListHost',
         'NavTrophies', 'PageTrophies', 'TrophiesHost', 'PageController', 'PadTitle', 'PadAbout', 'PadUnavailableBox', 'PadUnavailableText', 'PadSectionsHost', 'PadStatus',
         'SdkActions', 'DlssGet', 'FsrGet', 'VfgGet', 'Dlss5Actions', 'Dlss5Pick', 'Dlss5Open', 'LabAmdnr', 'AmdnrNote', 'AmdnrModsWarn', 'AmdnrModsWarnText', 'AmdnrModsOn', 'AmdnrActions', 'AmdnrUse', 'AmdnrPick', 'AmdnrRemove', 'AmdnrOpen', 'D3d12Actions', 'D3d12Get',
-        'SetShaderBox', 'SetShaderDot', 'SetShaderText', 'SetPreloadBtn', 'ShaderFolderBox', 'ShaderFolderTitle', 'ShaderFolderText', 'ShaderFolderBtn', 'ShaderFolderUsualBtn', 'CloseOnPlayBox', 'CloseOnPlayChk',
+        'SetShaderBox', 'SetShaderDot', 'SetShaderText', 'SetPreloadBtn', 'CloseOnPlayBox', 'CloseOnPlayChk',
         'VramBox', 'VramTitle', 'VramUse', 'VramBar', 'VramShowBtn', 'VramSaid', 'VramForceBtn', 'VramAsk', 'VramAskText', 'VramNoBtn', 'VramYesBtn', 'VramPanel', 'VramAbout', 'VramRows', 'VramRest', 'VramEachChk', 'VramCloseBtn', 'VramAgainBtn',
         'LastRunCard', 'LastRunDot', 'LastRunTitle', 'LastRunDetail', 'LastRunLimit', 'LastRunReportBtn', 'AskCard', 'AskTitle', 'AskText', 'AskBtn1', 'AskBtn2', 'AskBtn3', 'AskBtn4', 'AskQuietBtn', 'AskAgainBtn', 'WeakCpuCard', 'WeakCpuTitle', 'WeakCpuText', 'WeakCpuUseBtn', 'WeakCpuLaterBtn', 'CpuNote', 'CpuActions', 'CpuPresetBtn',
         'F1UnavailableBox', 'F1UnavailableText', 'F1RetryBtn', 'F1MirrorPanel', 'F1TabBar', 'F1SearchBox', 'F1SearchHint', 'F1SearchClear', 'F1SearchCount', 'F1SearchEmpty', 'F1PageAbout', 'F1SectionsHost', 'AdvancedExpander',
@@ -16093,15 +16087,10 @@ function Invoke-SelfTest {
         & $check ($ui.ValNvHeap.Text -like '*512 MiB*' -and $ui.NvHeapActions.Visibility -eq 'Visible' -and $ui.NvHeapFixBtn.IsEnabled -and $ui.NvHeapFixBtn.Content -eq 'Fix Shader Heap (2 GB)') 'UI shows Fix Shader Heap (2 GB) button when NVIDIA heap is 512 MiB and unassigned'
         Show-NvidiaHeapStatus $nv512 $true 6144
         & $check ($ui.ValNvHeap.Text -like '*512 MiB*' -and $ui.NvHeapFixBtn.Content -eq 'Fix Shader Heap (1 GB)' -and $ui.NvHeapFixBtn.Tag -eq '1024') 'UI shows Fix Shader Heap (1 GB) and targets 1024 MiB on 6 GB cards'
-        $nvExisting = ConvertFrom-NvidiaShaderHeapOutput "2026-12-05 INFO victory: loaded settings`nvictory.exe: profile `"Some Game`", matched application `"victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)"
-        & $check ($nvExisting.Checked -and $nvExisting.NeedsFix -and -not $nvExisting.CanAutoFix -and $nvExisting.HeapTarget -eq 'Existing' -and $nvExisting.ProfileName -eq 'Some Game' -and $nvExisting.Detail -like '*Some Game*-AllowExistingProfile*') 'NVIDIA shader heap parser flags foreign profile as Existing (no silent auto-fix) with both choices'
+        $nvExisting = ConvertFrom-NvidiaShaderHeapOutput "2026-12-05 INFO victory: loaded settings`nvictory.exe: profile `"The Culling`", matched application `"victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)"
+        & $check ($nvExisting.Checked -and $nvExisting.NeedsFix -and -not $nvExisting.CanAutoFix -and $nvExisting.HeapTarget -eq 'Existing' -and $nvExisting.ProfileName -eq 'The Culling' -and $nvExisting.Detail -like '*The Culling*-AllowExistingProfile*') 'NVIDIA shader heap parser flags foreign profile as Existing (no silent auto-fix) with both choices'
         Show-NvidiaHeapStatus $nvExisting $true
-        & $check ($ui.ValNvHeap.Text -like '*Some Game*' -and $ui.NvHeapActions.Visibility -eq 'Collapsed' -and -not $ui.NvHeapFixBtn.IsEnabled) 'UI names foreign NVIDIA profile and hides one-click button instead of silently failing'
-        $nvNamesake = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: profile `"The Culling`", matched application `"victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)"
-        $nvPattern = ConvertFrom-NvidiaShaderHeapOutput "victory.exe: profile `"The Culling`", matched application `"vic*.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)"
-        & $check ($nvNamesake.NeedsFix -and $nvNamesake.HeapTarget -eq 'Namesake' -and -not $nvNamesake.CanAutoFix -and $nvNamesake.Detail -like '*The Culling*Fix-NVIDIA-ShaderHeap.cmd once.' -and $nvPattern.HeapTarget -eq 'Existing') "NVIDIA's own entry for victory.exe is told from another program's, and is never changed without a click"
-        Show-NvidiaHeapStatus $nvNamesake $true
-        & $check ($ui.ValNvHeap.Text -like '*512 MiB*' -and $ui.NvHeapActions.Visibility -eq 'Visible' -and $ui.NvHeapFixBtn.IsEnabled) 'UI offers the button for it'
+        & $check ($ui.ValNvHeap.Text -like '*The Culling*' -and $ui.NvHeapActions.Visibility -eq 'Collapsed' -and -not $ui.NvHeapFixBtn.IsEnabled) 'UI names foreign NVIDIA profile and hides one-click button instead of silently failing'
         $nvByPath = ConvertFrom-NvidiaShaderHeapOutput "E:\vt\bench-junc\target\release\victory.exe: profile `"Custom Path Profile`", matched application `"E:\vt\bench-junc\target\release\victory.exe`" (lookup `"E:\vt\bench-junc\target\release\victory.exe`"), shader heap not set (the driver's 512 MiB)`nE:\vt\bench-junc\target\release\victory.exe: the basename lookup did not identify the same profile. ``nv-profile --mb`` uses basenames; check the application's path in NVIDIA Profile Inspector instead."
         & $check ($nvByPath.Checked -and $nvByPath.NeedsFix -and -not $nvByPath.CanAutoFix -and $nvByPath.HeapTarget -eq 'ByPath' -and $nvByPath.HeapMB -eq 512 -and $nvByPath.Detail -like '*NVIDIA Profile Inspector*') 'NVIDIA shader heap parser detects full-path junction mismatch as ByPath'
         Show-NvidiaHeapStatus $nvByPath $true

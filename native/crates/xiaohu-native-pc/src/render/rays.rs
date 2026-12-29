@@ -289,6 +289,21 @@ const CODE: [&[u8]; 4] = [
 /// In place of the last for a Radeon: an instance left out has no mask either, and none lies flat in the world (`rays.hlsl`).
 const INSTANCES_OF_RADEON: &[u8] = include_bytes!("../../shaders/rays_instances_radeon.dxil");
 
+/// In place of the second for a Radeon: corners that are no numbers lie at one point (`rays.hlsl`).
+const CORNERS_OF_RADEON: &[u8] = include_bytes!("../../shaders/rays_corners_radeon.dxil");
+
+/// `XIAOHU_NATIVE_RADEON_BROKEN_POINTS=0`: a Radeon gets [`CODE`]'s, too.
+fn broken_points() -> bool {
+    crate::system::ram::on("XIAOHU_NATIVE_RADEON_BROKEN_POINTS")
+}
+
+/// `XIAOHU_NATIVE_RADEON_UNBUILT=0`: on a Radeon, too, a pass over a structure nobody built yet runs, over the one with nothing in it. (AMD's own driver, under
+/// Windows.)
+fn unbuilt_is_left_out() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !crate::panels::on_wine() && crate::system::ram::on("XIAOHU_NATIVE_RADEON_UNBUILT"))
+}
+
 /// Since the start.
 #[derive(Default)]
 pub(crate) struct Counts {
@@ -433,8 +448,6 @@ pub(super) fn own_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Reso
     let made = made.ok_or("no buffer for builds")?;
     // SAFETY: a name for whoever looks at a capture.
     let _ = unsafe { made.SetName(w!("the builds' bench")) };
-    // (Every build writes and reads here. Without a word of ours it would leave a full card before what is drawn into.)
-    super::stale::count(&[&made], false);
     Ok(made)
 }
 
@@ -464,7 +477,7 @@ impl Rays {
                 std::mem::ManuallyDrop::drop(&mut desc.pRootSignature);
                 made.map_err(err("a program for builds"))
             };
-            (queue, signature.clone(), [make(CODE[0])?, make(CODE[1])?, make(CODE[2])?, make(if radeon.is_some() { INSTANCES_OF_RADEON } else { CODE[3] })?])
+            (queue, signature.clone(), [make(CODE[0])?, make(if radeon.is_some() && broken_points() { CORNERS_OF_RADEON } else { CODE[1] })?, make(CODE[2])?, make(if radeon.is_some() { INSTANCES_OF_RADEON } else { CODE[3] })?])
         };
         let (structures, numbers) = apart(|| Field::new(device, mapper, SPAN, builds))?;
         let pool = Field::new(device, mapper, POOL, false)?;
@@ -765,6 +778,20 @@ impl Rays {
             (t.built, t.beside) = (source.built.map(|b| Built { small: true, ..b }), source.beside);
         }
         self.places.put((to / ALIGN) as u32, source.beside.map_or(UNKEPT, |(place, _)| place as u32));
+    }
+
+    /// What a program gets that asks for a structure in a table nobody set. (On a Radeon it can stop the card for good to begin a ray in what lies at
+    /// address nought. Others take that for a structure with nothing in it, and get it as before.)
+    pub(super) fn of_no_table(&self) -> u64 {
+        if self.radeon.is_some() { self.nothing } else { 0 }
+    }
+
+    /// Whether a pass that names a structure with memory of its own waits for the first build of that, which is to say that it is left out until then. While a world
+    /// loads the engine has rays begin in some it has not had built yet. Radeons are reported to stop for good there, in the structure with nothing in it that stands
+    /// for them. It is a matter of a few passes: 3 in each of four runs of up to 20 minutes on another card. (Not where nothing is ever built: with the
+    /// rays off all of them would be missing for good.)
+    pub(super) fn waits_for_the_first_build(&self) -> bool {
+        self.on && self.radeon.is_some() && unbuilt_is_left_out()
     }
 
     /// For a structure of instances: where in the pool it is said where each one's triangles are.

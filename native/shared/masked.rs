@@ -1,8 +1,5 @@
 //! The player's Windows name is kept out of the logs: they get shared as they are, and paths of the profile's folder are all over them.
 //!
-//! The folder `USERPROFILE` names is looked for as it is. A path can have a name in it all the same: another account's, or under Wine the one of Linux
-//! (`Z:\home\alice`), which no variable tells. So what stands behind `Users` or `home` in a whole path goes too ([`without_accounts`]).
-//!
 //! Both workspaces have this file (the native program's core names it by its path).
 use std::io::Write;
 
@@ -110,71 +107,10 @@ impl Mask {
     }
 }
 
-impl Mask {
-    /// A whole text (a line, or some) without the name of the profile, or of any other account in a path.
-    pub fn whole(&mut self, text: &[u8]) -> Vec<u8> {
-        let mut out = self.next(text);
-        out.append(&mut self.rest());
-        without_accounts(&out)
-    }
-}
-
 impl Default for Mask {
     fn default() -> Self {
         Mask::new()
     }
-}
-
-/// A whole text without the names of accounts in paths: `...\Users\<name>` and `.../home/<name>`, with whichever separators.
-///
-/// Where such a name ends nobody says, for there may be spaces in it: at a separator, a quote, an end of the line, before `: ` or before the next
-/// `word=` of a line of the log. Rather too much goes than too little. Folders of the game's that are called so (`data/users/`) stay: something of a path
-/// stands right before them.
-pub fn without_accounts(text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let (mut copied, mut at) = (0, 0);
-    while at < text.len() {
-        match account(text, at) {
-            Some((from, to)) => {
-                out.extend_from_slice(&text[copied..from]);
-                out.extend_from_slice(NAME);
-                (copied, at) = (to, to);
-            }
-            None => at += 1,
-        }
-    }
-    out.extend_from_slice(&text[copied..]);
-    out
-}
-
-/// From and to where the name is, if a path that has one begins or goes on at `at` with a separator.
-fn account(text: &[u8], at: usize) -> Option<(usize, usize)> {
-    let separators = |from: usize| text[from..].iter().take_while(|b| is_separator(**b)).count();
-    if !is_separator(text[at]) || at > 0 && (is_separator(text[at - 1]) || text[at - 1].is_ascii_alphanumeric() || matches!(text[at - 1], b'_' | b'-' | b'.') || !text[at - 1].is_ascii()) {
-        return None;
-    }
-    let before = &text[..at];
-    if text[at..].starts_with(b"//") && [&b"http:"[..], b"https:"].iter().any(|scheme| before.len() >= scheme.len() && before[before.len() - scheme.len()..].eq_ignore_ascii_case(scheme)) {
-        return None;
-    }
-    let root = at + separators(at);
-    let end = [&b"users"[..], b"home"].iter().find(|r| text.get(root..root + r.len()).is_some_and(|t| t.eq_ignore_ascii_case(r))).map(|r| root + r.len())?;
-    let run = separators(end);
-    let from = end + run;
-    let rest = &text[from..];
-    let field = |i: usize| {
-        let word = rest[i + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')).count();
-        word > 0 && rest.get(i + 1 + word) == Some(&b'=')
-    };
-    let len = (0..rest.len()).find(|&i| match rest[i] {
-        b'/' | b'\\' | b'"' | b'\r' | b'\n' | b'\t' | 0 => true,
-        b':' => rest.get(i + 1) == Some(&b' '),
-        b' ' => field(i),
-        _ => false,
-    });
-    let to = from + len.unwrap_or(rest.len());
-    let name = &text[from..to];
-    (run > 0 && !name.iter().all(|b| *b == b' ') && !matches!(name, b"." | b"..") && !name.starts_with(NAME)).then_some((from, to))
 }
 
 /// Writes whole lines without the name.
@@ -188,7 +124,8 @@ impl<W: Write> Masked<W> {
 
 impl<W: Write> Write for Masked<W> {
     fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
-        let out = self.1.whole(text);
+        let mut out = self.1.next(text);
+        out.append(&mut self.1.rest());
         self.0.write_all(&out).map(|()| text.len())
     }
 
@@ -243,26 +180,5 @@ mod tests {
         assert_eq!(to.0, b"drive C");
         to.write_all(b"\nC:\\Users\\Alice\\x\n").unwrap();
         assert_eq!(to.0, b"drive C\nC:\\Users\\<user>\\x\n");
-        to.0.clear();
-        to.write_all(b"at Z:\\home\\alice\\x\n").unwrap();
-        assert_eq!(to.0, b"at Z:\\home\\<user>\\x\n");
-    }
-
-    #[test]
-    fn no_other_account_stands_in_a_path_either() {
-        for (text, wanted) in [
-            (r"C:\Users\Al Ice\a, C:\Users\Bob\b", r"C:\Users\<user>\a, C:\Users\<user>\b"),
-            (r#"Z:\home\alice\.steam and "/home/alice" and '/home/al ice/x'"#, r#"Z:\home\<user>\.steam and "/home/<user>" and '/home/<user>/x'"#),
-            (r#"{"at":"D:\\Users\\Bob Lee\\x"} \\?\C:\users\bob\x"#, r#"{"at":"D:\\Users\\<user>\\x"} \\?\C:\users\<user>\x"#),
-            ("open C:\\Users\\Bob Lee: denied\nC:\\Users\\Zo\u{eb}\nnext", "open C:\\Users\\<user>: denied\nC:\\Users\\<user>\nnext"),
-            (r"home=C:\Users\Al Ice size=3 from=C:\Users\Bob Lee size=4", r"home=C:\Users\<user> size=3 from=C:\Users\<user> size=4"),
-            // What is no account's folder stays: the game's own, addresses, a folder nothing stands in.
-            (r"data/users/list.bin https://home/page x/home/y C:\Users\ /home /homes/x", r"data/users/list.bin https://home/page x/home/y C:\Users\ /home /homes/x"),
-        ] {
-            let got = String::from_utf8(Mask::of(r"C:\Users\Al Ice").whole(text.as_bytes())).unwrap();
-            assert_eq!(got, wanted);
-            // (Once more: nothing is left to do.)
-            assert_eq!(without_accounts(got.as_bytes()), got.as_bytes());
-        }
     }
 }

@@ -30,40 +30,11 @@ pub(crate) fn most() -> Option<u32> {
         return Some(super::idle::RATE);
     }
     let asked = Some(MOST.load(Relaxed)).filter(|&n| n > 0);
-    fewest([asked, for_screen(), unseen(), behind()])
+    fewest([asked, for_screen(), unseen()])
 }
 
-fn fewest(limits: [Option<u32>; 4]) -> Option<u32> {
+fn fewest(limits: [Option<u32>; 3]) -> Option<u32> {
     limits.into_iter().flatten().min()
-}
-
-/// Nought: as many as ever.
-static BEHIND: AtomicU32 = AtomicU32::new(0);
-
-/// At most so many frames a second from here on while another window is in front; nought: as many as ever.
-pub(crate) fn limit_behind(most: u32) {
-    BEHIND.store(most, Relaxed);
-}
-
-/// That, if it counts now: in the world, in the pause menu (which the game may go to by itself when it is left), or in F1. Not while the world loads (at the
-/// start or on a later reload, for what loads goes by the frames), nor in a cutscene, nor while the benchmark of the menu runs, whose numbers would be this one.
-fn behind() -> Option<u32> {
-    let most = BEHIND.load(Relaxed);
-    if most == 0 {
-        return None;
-    }
-    behind_with(
-        most,
-        world_drawn(),
-        OF_THE_WORLD.load(Relaxed) || crate::panels::open() || xiaohu_native_input::paused(),
-        crate::script_watch::cutscene_plays(),
-        crate::system::window::is_behind(),
-        crate::scene::bench::runs(),
-    )
-}
-
-fn behind_with(most: u32, drawn: bool, playing_or_paused: bool, cutscene: bool, behind: bool, bench: bool) -> Option<u32> {
-    Some(most).filter(|&n| n > 0 && drawn && playing_or_paused && !cutscene && behind && !bench)
 }
 
 /// How long the window has to be put away.
@@ -165,13 +136,11 @@ static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// A frame is over; `draws`: all since the start.
 pub(super) fn ends(draws: u64) {
-    let of_it = draws.saturating_sub(DRAWN.swap(draws, Relaxed));
-    let world = of_it >= WORLD;
+    let world = draws.saturating_sub(DRAWN.swap(draws, Relaxed)) >= WORLD;
     OF_THE_WORLD.store(world, Relaxed);
     if world {
         IN_THE_WORLD.store(true, Relaxed);
     }
-    super::awake::frame(of_it);
 }
 
 /// How many the window has shown.
@@ -489,23 +458,8 @@ mod tests {
     #[test]
     fn a_window_that_is_put_away_gets_the_consoles_rate_and_no_limit_is_raised() {
         assert_eq!([None, Some(""), Some("on"), Some("1"), Some("60"), Some("5"), Some("0"), Some("Off")].map(rate_unseen), [Some(30), Some(30), Some(30), Some(30), Some(60), Some(10), None, None]);
-        assert_eq!([fewest([None; 4]), fewest([Some(60), None, Some(30), None]), fewest([Some(20), Some(59), Some(30), None])], [None, Some(30), Some(20)]);
+        assert_eq!([fewest([None; 3]), fewest([Some(60), None, Some(30)]), fewest([Some(20), Some(59), Some(30)])], [None, Some(30), Some(20)]);
         assert_eq!(unseen(), None, "there is no window");
-    }
-
-    #[test]
-    fn behind_another_window_only_a_limit_the_player_chose_counts() {
-        assert_eq!(behind_with(0, true, true, false, true, false), None);
-        // Initial load, post-boot reload, cutscene, foreground, and benchmark are never capped.
-        assert_eq!(behind_with(30, false, true, false, true, false), None);
-        assert_eq!(behind_with(30, true, false, false, true, false), None);
-        assert_eq!(behind_with(30, true, true, true, true, false), None);
-        assert_eq!(behind_with(30, true, true, false, false, false), None);
-        assert_eq!(behind_with(30, true, true, false, true, true), None);
-        // In the world, pause menu or F1 behind another window: capped.
-        assert_eq!(behind_with(30, true, true, false, true, false), Some(30));
-        // It never makes more of a lower one.
-        assert_eq!([fewest([Some(120), None, None, Some(15)]), fewest([Some(20), None, None, Some(60)])], [Some(15), Some(20)]);
     }
 
     #[test]

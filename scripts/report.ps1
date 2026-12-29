@@ -307,56 +307,13 @@ function Protect-Text([string]$Text, $Ctx) {
 
 # ---- The run's log -------------------------------------------------------------------------------------------
 
-# Whether a log file's name is one of our own Classic run logs (victory-*.log, xiaohu-*.log, play.log; excludes
-# shader-build-*.log, launcher-*.log, *-native.log, and logs named after another project in the same folder).
-function Test-OwnRunLogName([string]$Name) {
-    if (-not $Name) { return $false }
-    if ($Name -like 'shader-build-*.log' -or $Name -like 'launcher-*.log' -or $Name -like '*-native.log') { return $false }
-    return [bool]($Name -match '^(?i)(?:(?:victory|xiaohu)(?:[-_.].*)?|play)\.log$')
-}
-
-# Whether a log file belongs to our own Classic program rather than another project in the same folder.
-# Reads the head of the file with shared access: if stamped tracing lines are present, at least one must come from our
-# own Classic crates (victory* / xiaohu*, excluding xiaohu_native*). Generic names (play.log) also need an own header or
-# crate line when non-empty.
-function Test-OwnRunLogFile([string]$Path, [bool]$RequireOwn = $false) {
-    if (-not $Path) { return $false }
-    $ownCrate = '^(?:victory|xiaohu)(?:_(?!native(?:_|::|$))[a-z0-9_]+)?(?:::|$)'
-    $ownHeader = '^(?:#\s*(?:xiaohu|victory)=|(?:Xiaohu|VIctory)\b|xiaohu\s+(?:build|v\d))'
-    $sawOwnCrate = $false; $sawOwnHeader = $false; $sawStamped = $false; $sawText = $false
-    try {
-        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
-        try {
-            $rd = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
-            try {
-                for ($n = 0; $n -lt 200 -and $null -ne ($raw = $rd.ReadLine()); $n++) {
-                    $l = ($raw -replace '\x1b\[[0-9;]*[A-Za-z]', '').Trim()
-                    if (-not $l) { continue }
-                    $sawText = $true
-                    if ($l -match $ownHeader) { $sawOwnHeader = $true; continue }
-                    if ($l -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+([^\s:]+(?:::[^\s:]+)*):') {
-                        $sawStamped = $true
-                        if ($Matches[1] -match $ownCrate) { $sawOwnCrate = $true; break }
-                    }
-                    elseif ($l -match '^(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+([a-z][a-z0-9_]*(?:::[a-z0-9_]+)+):') {
-                        $sawStamped = $true
-                        if ($Matches[1] -match $ownCrate) { $sawOwnCrate = $true; break }
-                    }
-                }
-            } finally { $rd.Dispose() }
-        } finally { $fs.Dispose() }
-    } catch { return $false }
-    if ($sawStamped) { return $sawOwnCrate }
-    if ($RequireOwn) { return $sawOwnHeader }
-    return $true
-}
-
-# The newest run log of our own Classic program, '' where none. Searches %LOCALAPPDATA%\victory\logs (xiaohu-v3-*.log,
-# victory-nvidia-*.log, play.log), VICTORY_HOME\logs, and %LOCALAPPDATA%\xiaohu\logs / XIAOHU_HOME\logs fallback.
+# The newest run log, '' where none. Searches %LOCALAPPDATA%\victory\logs (xiaohu-v3-*.log, victory-nvidia-*.log, *.log),
+# VICTORY_HOME\logs, and %LOCALAPPDATA%\xiaohu\logs / XIAOHU_HOME\logs fallback. Excludes shader-build-*.log and
+# launcher-*.log (launcher-leftover.log: what the launcher did about a game still open).
 function Find-RunLog([string]$LocalAppData = $env:LOCALAPPDATA) {
     $c = @()
     foreach ($envLog in @($env:VICTORY_LOG_FILE, $env:XIAOHU_LOG_FILE)) {
-        try { if ($envLog -and (Test-Path -LiteralPath $envLog -PathType Leaf)) { $fi = Get-Item -LiteralPath $envLog; if (Test-OwnRunLogFile $fi.FullName $false) { $c += $fi } } } catch { }
+        try { if ($envLog -and (Test-Path -LiteralPath $envLog -PathType Leaf)) { $c += Get-Item -LiteralPath $envLog } } catch { }
     }
     $dirs = if (Get-Command Get-XiaohuLogSearchDirs -ErrorAction SilentlyContinue) {
         @(Get-XiaohuLogSearchDirs $LocalAppData $true)
@@ -371,14 +328,12 @@ function Find-RunLog([string]$LocalAppData = $env:LOCALAPPDATA) {
     foreach ($d in $dirs) {
         try {
             if ($d -and (Test-Path -LiteralPath $d)) {
-                $c += @(Get-ChildItem -LiteralPath $d -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { Test-OwnRunLogName $_.Name })
+                $c += @(Get-ChildItem -LiteralPath $d -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'shader-build-*.log' -and $_.Name -notlike 'launcher-*.log' })
             }
         } catch { }
     }
-    foreach ($fi in @($c | Sort-Object LastWriteTime -Descending)) {
-        $needOwn = ($fi.Name -ieq 'play.log')
-        if (Test-OwnRunLogFile $fi.FullName $needOwn) { return $fi.FullName }
-    }
+    $newest = $c | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newest) { return $newest.FullName }
     return ''
 }
 
@@ -415,7 +370,7 @@ function Get-NextRunStart([string]$LogPath, [datetime]$To) {
     $me = Get-Item -LiteralPath $LogPath -ErrorAction Stop
     # (A log last written before this run's end began before it too: not opened.)
     $starts = @(Get-ChildItem -LiteralPath $me.DirectoryName -Filter *.log -File -ErrorAction Stop |
-        Where-Object { (Test-OwnRunLogName $_.Name) -and $_.FullName -ne $me.FullName -and $_.LastWriteTime -ge $To.AddMinutes(-1) -and (Test-OwnRunLogFile $_.FullName ($_.Name -ieq 'play.log')) } |
+        Where-Object { $_.Name -notlike 'shader-build-*.log' -and $_.Name -notlike 'launcher-*.log' -and $_.FullName -ne $me.FullName -and $_.LastWriteTime -ge $To.AddMinutes(-1) } |
         ForEach-Object { Get-LogStart $_ } | Where-Object { $_ -gt $To } | Sort-Object)
     if ($starts.Count) { return $starts[0] }
     return $null
@@ -5393,6 +5348,17 @@ function Invoke-Report {
         }
         catch { }
         try { Set-Clipboard -Value $text -ErrorAction Stop; Write-Host 'Also on the clipboard: paste it where you were asked for it.' } catch { }
+        # The records of the Radeon test, whole.
+        try {
+            if (-not $Log -and (Get-Command Copy-NativeRecords -ErrorAction SilentlyContinue)) {
+                $records = @(Copy-NativeRecords (Get-NativePlace (Read-VictorySettingsMap (Join-Path $repo 'victory-settings.txt')) $repo) $repo)
+                if ($records.Count) {
+                    Write-Host "Please send these files from this folder: victory-report.txt, $($records -join ', ')"
+                    $none = @('rays-off', 'rays-on', 'setup' | Where-Object { $w = $_; -not @($records | Where-Object { $_ -like "record-$w-*" }).Count })
+                    if ($none.Count) { Write-Host "(No record of: $($none -join ', '). That is no fault.)" }
+                }
+            }
+        } catch { }
     }
     return $lines
 }
@@ -6674,15 +6640,6 @@ function Invoke-SelfTest {
             [IO.File]::WriteAllText($xLogFile, 'v3')
             (Get-Item -LiteralPath $xLogFile).LastWriteTime = (Get-Date).AddMinutes(1)
             if ((Find-RunLog $fakeLocal) -ne $xLogFile) { throw 'Find-RunLog victory\logs xiaohu-v3 discovery failed' }
-            # Another project's newer logs in the same folder (foreign filename or foreign crate targets) must be ignored.
-            $otherName = Join-Path $vLogDir 'otherapp-20261205-201000.log'
-            [IO.File]::WriteAllText($otherName, "2026-12-05T20:10:00.000000Z  INFO other_gpu::host: started`r`n")
-            (Get-Item -LiteralPath $otherName).LastWriteTime = (Get-Date).AddMinutes(2)
-            $otherCrates = Join-Path $vLogDir 'victory-20261205-201100.log'
-            [IO.File]::WriteAllText($otherCrates, "# console=series-s`r`n2026-12-05T20:11:00.000000Z  INFO other_hle::main: started`r`n")
-            (Get-Item -LiteralPath $otherCrates).LastWriteTime = (Get-Date).AddMinutes(3)
-            if ((Find-RunLog $fakeLocal) -ne $xLogFile) { throw 'Find-RunLog picked another project''s log' }
-            Write-Host 'ok: Find-RunLog ignores foreign filenames and foreign crate targets'
         } finally {
             $env:VICTORY_LOG_FILE = $savedVLogFile; $env:XIAOHU_LOG_FILE = $savedLLogFile; $env:VICTORY_HOME = $savedVHome; $env:XIAOHU_HOME = $savedLHome
         }
@@ -7610,7 +7567,6 @@ function Invoke-SelfTest {
     exit 0
 }
 
-if ($MyInvocation.InvocationName -eq '.') { return }
 if ($SelfTest) { Invoke-SelfTest }
 if ($Facts) { try { Write-RunFacts $Log } catch { }; exit 0 }
 try { $null = Invoke-Report } catch { Write-Host 'The report could not be made.' }

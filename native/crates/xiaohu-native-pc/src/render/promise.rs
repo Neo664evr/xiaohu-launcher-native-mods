@@ -119,68 +119,6 @@ fn stays(kept: u64, spare: u64, left: u64) -> u64 {
     kept.saturating_add(spare).saturating_add(left).saturating_sub(FLOOR)
 }
 
-/// How many bytes of textures nobody shows a PC keeps at the most, whatever its card and its page file have room for.
-///
-/// `XIAOHU_NATIVE_KEPT_TEXTURES_MB=auto`: on a PC with 16 GB or less a gigabyte, and less while Windows could promise hardly any more without a larger page
-/// file, for they are part of what makes that grow (as if there were none of them: else some would go, and come again by turns); `<n>`: so many MiB on any
-/// PC; `0` or nothing said: as many as there is room for. (Not by itself until runs have shown what it costs: every texture that went is read again when it
-/// is wanted.)
-/// `kept` and `spare`: as in [`may_stay`].
-pub(super) fn may_be_kept(kept: u64, spare: u64) -> u64 {
-    static ASKED: OnceLock<Kept> = OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
-        let asked = kept_as(std::env::var("XIAOHU_NATIVE_KEPT_TEXTURES_MB").ok().as_deref(), crate::system::ram::is_careful());
-        if asked != Kept::All {
-            tracing::info!("PC renderer: textures nobody shows: {asked:?} (XIAOHU_NATIVE_KEPT_TEXTURES_MB)");
-        }
-        asked
-    });
-    match asked {
-        Kept::All => u64::MAX,
-        Kept::Most(bytes) => bytes,
-        Kept::ByWhatIsLeft => promise().map_or(GIB, |p| by_what_is_left(without_them(p.left, kept, spare))),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kept {
-    All,
-    /// Bytes.
-    Most(u64),
-    ByWhatIsLeft,
-}
-
-fn kept_as(said: Option<&str>, careful: bool) -> Kept {
-    match said.map(str::trim) {
-        None | Some("") => Kept::All,
-        Some(word) if word.eq_ignore_ascii_case("auto") => {
-            if careful { Kept::ByWhatIsLeft } else { Kept::All }
-        }
-        Some(n) => match n.parse::<u64>() {
-            Ok(0) => Kept::All,
-            Ok(n) => Kept::Most(n.saturating_mul(MIB)),
-            Err(_) => {
-                tracing::warn!("PC renderer: XIAOHU_NATIVE_KEPT_TEXTURES_MB={n} says nothing: auto, or how many MiB");
-                Kept::All
-            }
-        },
-    }
-}
-
-/// What Windows could promise, without a larger page file, if there were none of them: they and the free room in their heaps count in its promise.
-fn without_them(left: u64, kept: u64, spare: u64) -> u64 {
-    left.saturating_add(kept).saturating_add(spare)
-}
-
-/// `left`: [`without_them`].
-fn by_what_is_left(left: u64) -> u64 {
-    match left / GIB {
-        0..2 => GIB / 4,
-        2..4 => GIB / 2,
-        _ => GIB,
-    }
-}
-
 /// The player hears once that there is hardly any left.
 fn tell(left: u64) {
     static TOLD: AtomicBool = AtomicBool::new(false);
@@ -295,20 +233,6 @@ mod tests {
         // What is free in heaps already is on its way back: not twice.
         assert_eq!(stays(10 * GIB, 3 * GIB, GIB), 10 * GIB);
         assert_eq!(stays(2 * GIB, 0, GIB), 0, "no more than there is");
-    }
-
-    #[test]
-    fn a_small_pc_keeps_fewer_of_them_if_it_is_asked_to() {
-        assert_eq!([None, Some(""), Some("0"), Some("many")].map(|said| kept_as(said, true)), [Kept::All; 4]);
-        assert_eq!([true, false].map(|careful| kept_as(Some(" auto "), careful)), [Kept::ByWhatIsLeft, Kept::All]);
-        assert_eq!(kept_as(Some("AUTO"), true), Kept::ByWhatIsLeft);
-        assert_eq!([true, false].map(|careful| kept_as(Some("768"), careful)), [Kept::Most(768 * MIB); 2]);
-        assert_eq!([9 * GIB, 4 * GIB, 4 * GIB - 1, 2 * GIB, GIB, 0].map(by_what_is_left), [GIB, GIB, GIB / 2, GIB / 2, GIB / 4, GIB / 4]);
-        // As they come they take from what is left, and that changes nothing.
-        for before in [4700 * MIB, 2300 * MIB, 1000 * MIB] {
-            let most = by_what_is_left(before);
-            assert!((0..=most / MIB).step_by(16).all(|kept| by_what_is_left(without_them(before - kept * MIB, kept * MIB, 0)) == most));
-        }
     }
 
     #[test]

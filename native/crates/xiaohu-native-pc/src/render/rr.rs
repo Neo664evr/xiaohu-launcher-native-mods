@@ -54,7 +54,6 @@ static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 /// The player wants it, or not any more.
 pub(crate) fn ask(on: bool) {
     if ASKED.swap(on, Relaxed) != on {
-        tracing::info!("Ray Reconstruction: switched {}", if on { "on" } else { "off" });
         // (How it went the last time it was on says nothing of this time.)
         *held(&LAST) = None;
         filters::used();
@@ -74,13 +73,13 @@ pub(crate) fn ask_raw(on: bool) {
 }
 
 /// Ray Reconstruction makes the pictures and the player wants its reflections raw.
-pub(super) fn raw_wanted() -> bool {
-    on() && RAW.load(Relaxed)
+fn raw_wanted() -> bool {
+    ASKED.load(Relaxed) && RAW.load(Relaxed)
 }
 
 pub(super) fn raw_is_there(there: bool) {
     RAW_THERE.store(there, Relaxed);
-    if raw_wanted() {
+    if RAW.load(Relaxed) {
         tracing::info!("Ray Reconstruction: the raw forms of the programs behind the reflections are {}", if there { "there" } else { "not there: only the picture is cleaned" });
     }
 }
@@ -127,26 +126,20 @@ pub(super) fn answer([there, driver, began]: [Option<u32>; 3], file: bool) -> Re
     }
 }
 
-/// What the log says where the library has it. ("To be had" alone was taken for "on".)
-fn had(on: bool) -> &'static str {
-    if on { "on (this card and driver have it)" } else { "off; this card and driver have it: F1 > Picture > Ray Reconstruction turns it on" }
-}
-
 /// Whether the library has it for this card, or why not.
 pub(super) fn offered(there: Result<(), String>) {
     match &there {
-        Ok(()) => tracing::info!("Ray Reconstruction: {}", had(ASKED.load(Relaxed))),
+        Ok(()) => tracing::info!("Ray Reconstruction: to be had"),
         Err(why) => tracing::info!("Ray Reconstruction: not to be had ({why})"),
     }
     THERE.store(there.is_ok(), Relaxed);
     *held(&NOT_THERE) = there.err();
 }
 
-/// Whether it is to make the pictures. (Without rays there is nothing for it to clean, and at 3840x2160 it takes twice as long as DLSS, which makes them
-/// then. The player's choice stays. Rays are asked for last: that settles them for the run.)
+/// Whether it is to make the pictures.
 #[inline]
 pub(super) fn on() -> bool {
-    ASKED.load(Relaxed) && THERE.load(Relaxed) && !GIVEN_UP.load(Relaxed) && super::light::rays()
+    ASKED.load(Relaxed) && THERE.load(Relaxed) && !GIVEN_UP.load(Relaxed)
 }
 
 /// Another upscaler than DLSS makes the pictures. (A word of its own: it is asked at every draw.)
@@ -227,7 +220,7 @@ impl State {
 }
 
 /// Whether the library has it, or why not.
-pub(crate) fn there() -> Result<(), String> {
+pub(super) fn there() -> Result<(), String> {
     if THERE.load(Relaxed) { Ok(()) } else { Err(held(&NOT_THERE).clone().unwrap_or_else(|| "DLSS is not there".into())) }
 }
 
@@ -646,19 +639,6 @@ struct Made {
 unsafe impl Send for Made {}
 
 static MADE: Mutex<Option<Made>> = Mutex::new(None);
-
-/// All pictures we make for it, for [`super::reset`]: the next one has them made anew.
-pub(super) fn takes() -> Vec<ID3D12Resource> {
-    let of_guides = super::reset::at_once(&MADE, |all| {
-        let mut gone = Vec::new();
-        if let Some(all) = all {
-            gone.extend(all.guides.take().into_iter().flat_map(|g| g.1).chain(all.reflector.take()).chain(all.motion.take()));
-            gone.extend(all.left.drain(..).flat_map(|(_, old)| old));
-        }
-        gone
-    });
-    of_guides.into_iter().flatten().chain(light::takes()).chain(skin::takes()).collect()
-}
 
 /// What the program is told: the size, which way it looks at a surface without a camera, and the camera.
 fn words(render: [u32; 2], view: &View, mirrored: bool, raw: bool) -> [u32; WORDS] {

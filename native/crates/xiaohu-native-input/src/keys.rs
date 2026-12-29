@@ -4,7 +4,7 @@
 //! would be missed that way, so the window's messages count the presses: one that no frame has shown is shown in the next one, and two are
 //! shown as down, up, down.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use windows_sys::Win32::Foundation::HWND;
@@ -221,22 +221,10 @@ pub(crate) fn window() -> Option<HWND> {
     }
 }
 
-/// A key the player gave to the program's own menu; nought: none.
-static KEPT_BACK: AtomicU8 = AtomicU8::new(0);
-
-/// The game hears nothing of this key from here on (nought: of every key again).
-pub fn keep_back(vk: u8) {
-    KEPT_BACK.store(vk, Relaxed);
-}
-
-pub(crate) fn is_kept_back(vk: u8) -> bool {
-    vk != 0 && KEPT_BACK.load(Relaxed) == vk
-}
-
 /// What is down now, for the game.
 pub(crate) fn down() -> Keys {
     // SAFETY: a plain query.
-    asked().down(|vk| !is_kept_back(vk) && unsafe { GetAsyncKeyState(vk.into()) } < 0)
+    asked().down(|vk| unsafe { GetAsyncKeyState(vk.into()) } < 0)
 }
 
 /// What this frame is given, `down` being down: the presses since the frame before are in it.
@@ -295,7 +283,7 @@ pub(crate) fn window_message(message: u32, wparam: usize, lparam: isize) {
     match message {
         wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN => {
             let vk = key(wparam as u8, lparam);
-            if GAME_KEYS.has(vk) && !is_kept_back(vk) {
+            if GAME_KEYS.has(vk) {
                 asked().known.insert(vk);
                 // Only a key that was up before: one held down repeats itself.
                 if lparam & 1 << 30 == 0 && !crate::held_out() {
@@ -526,15 +514,6 @@ mod tests {
             assert!(!GAME_KEYS.has(vk));
         }
         assert_eq!(GAME_KEYS.iter().count(), 5 + 247 - 8);
-    }
-
-    #[test]
-    fn a_key_of_the_menus_is_kept_from_the_game() {
-        assert!(!is_kept_back(0) && !is_kept_back(0x2D));
-        keep_back(0x2D);
-        assert!(is_kept_back(0x2D) && !is_kept_back(0x24) && !is_kept_back(0));
-        keep_back(0);
-        assert!(!is_kept_back(0x2D));
     }
 
     #[test]

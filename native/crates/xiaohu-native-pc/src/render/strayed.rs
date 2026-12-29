@@ -3,19 +3,12 @@
 //! For a moment the programs of a PC want more of the card than it has: Windows puts some of it into ordinary memory, where the card reads it over the
 //! bus, and leaves it there when there is room again. Its answer to a program that asks how much it has (DXGI's) counts that as if it still lay on the card.
 //! The counters Task Manager reads know better: the PC's memory that this process has in use for the card grows by it.
-//!
-//! Which things went nobody says, but Windows counts what it moved out by how much it counted ([`by_rank`]), and what we make of the card's memory counts by its
-//! kind: the log says that when it changes.
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use windows::Win32::Foundation::LUID;
-use windows_sys::Wdk::Graphics::Direct3D::{
-    D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL, D3DKMT_QUERYSTATISTICS, D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP,
-};
 use windows_sys::Win32::System::Performance::*;
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::card;
 
@@ -42,67 +35,7 @@ pub(super) fn begin(card: LUID) {
     });
 }
 
-/// Whether so much outside is worth a line, when `said` was in the last one.
-fn is_news(now: u64, said: u64) -> bool {
-    now.abs_diff(said) >= WORTH_A_WORD || now < WORTH_A_WORD && said >= WORTH_A_WORD
-}
-
-type QueryStatistics = unsafe extern "system" fn(*mut D3DKMT_QUERYSTATISTICS) -> i32;
-
-/// Looked for by name in `gdi32.dll`: where it is missing the game still starts and runs without it.
-fn query_statistics() -> Option<QueryStatistics> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    static ASK: OnceLock<Option<QueryStatistics>> = OnceLock::new();
-    *ASK.get_or_init(|| {
-        // SAFETY: Windows' own library, never let go; its export has the signature above.
-        unsafe {
-            let gdi = LoadLibraryExW(windows_sys::w!("gdi32.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if gdi.is_null() {
-                return None;
-            }
-            let found = GetProcAddress(gdi, c"D3DKMTQueryStatistics".as_ptr().cast())?;
-            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryStatistics>(found))
-        }
-    })
-}
-
-/// Bytes of this process' that Windows moved out of the card's own memory, by how much they counted: least, little, usual, much, most. (`Demoted` in Windows'
-/// own answer about a process and a kind of memory, of which Microsoft's header for drivers says no more than its name.)
-fn by_rank(card: LUID) -> Option<[u64; 5]> {
-    let query = query_statistics()?;
-    let mut ask = D3DKMT_QUERYSTATISTICS {
-        Type: D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP,
-        AdapterLuid: windows_sys::Win32::Foundation::LUID { LowPart: card.LowPart, HighPart: card.HighPart },
-        // SAFETY: a number that stands for this process.
-        hProcess: unsafe { GetCurrentProcess() },
-        ..Default::default()
-    };
-    ask.Anonymous.QueryProcessSegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
-    // SAFETY: a question with room for its answer, which is written into it; the kind of answer is the one asked for.
-    unsafe {
-        if query(&raw mut ask) == 0 {
-            Some(ask.QueryResult.ProcessSegmentGroupInformation.Demoted)
-        } else {
-            None
-        }
-    }
-}
-
-/// That in words. (What has which rank: `card.rs`, `stays`; `files_card.rs`, `rank`; `stale.rs`.)
-fn in_words(ranks: Option<[u64; 5]>) -> String {
-    match ranks.map(|all| all.map(|bytes| bytes >> 20)) {
-        Some([0, 0, 0, 0, 0]) => "none of the process' card memory is demoted".to_owned(),
-        Some([least, little, usual, much, most]) => format!(
-            "{least} MiB of what nobody shows, {little} of low-priority memory, {usual} of textures in view, of DLSS and of the driver, {} of buffers, \
-             tables, pictures and structures for rays",
-            much + most
-        ),
-        None => "Windows does not say of what".to_owned(),
-    }
-}
-
 fn watch(luid: LUID) {
-    let mut said = 0;
     let (mut counter, mut usual) = (None, None);
     loop {
         std::thread::sleep(EVERY);
@@ -116,17 +49,7 @@ fn watch(luid: LUID) {
         if before.is_none_or(|[_, _, was]| was.abs_diff(beside) >= 16 << 20) {
             continue;
         }
-        let now = outside(shared, beside, &mut usual);
-        BYTES.store(now, Relaxed);
-        if is_news(now, said) {
-            said = now;
-            let [unseen, seen] = super::handles::files().map_or([0; 2], |files| files.by_rank()).map(|bytes| bytes >> 20);
-            tracing::info!(
-                "PC renderer: Windows has {} MiB of the card's memory outside: {}. (Heaps of the files' textures: {unseen} MiB with nothing in view, {seen} with something in view.)",
-                now >> 20,
-                in_words(by_rank(luid))
-            );
-        }
+        BYTES.store(outside(shared, beside, &mut usual), Relaxed);
     }
 }
 
@@ -185,39 +108,8 @@ impl Drop for Counter {
     }
 }
 
-/// Whether the files' textures move into new memory for what Windows took ([`super::files_card`], `fetch_back`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Back {
-    No,
-    /// Whenever there is room again.
-    Always,
-    /// Only after the card was really full, and five minutes apart: `XIAOHU_NATIVE_FETCH_BACK=1`.
-    Seldom,
-}
-
-/// [`super::unseen::Moves`] says when, as textures nobody shows give way for it. In the logs of 12 players (another project's), without that rule, the frames
-/// were no shorter after such a move and one player's took twice as long while it went on. So there is a way to have it seldom, and one to have none.
-pub(super) fn comes_back() -> Back {
-    static WANTED: std::sync::OnceLock<Back> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| wanted(std::env::var("XIAOHU_NATIVE_FETCH_BACK").ok().as_deref()))
-}
-
-fn wanted(said: Option<&str>) -> Back {
-    match said.map(str::trim) {
-        Some("1") => Back::Seldom,
-        Some("0") => Back::No,
-        _ => Back::Always,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn textures_move_back_unless_somebody_says_no() {
-        let all = [None, Some(""), Some("0"), Some(" 1 ")];
-        assert_eq!(all.map(super::wanted), [super::Back::Always, super::Back::Always, super::Back::No, super::Back::Seldom]);
-    }
-
     use super::super::testgpu::Gpu;
     use super::*;
 
@@ -226,27 +118,6 @@ mod tests {
         let mut usual = None;
         let seen = [(1748, 1720), (1717, 1689), (2607, 1745), (1773, 1745)].map(|(shared, beside)| outside(shared, beside, &mut usual));
         assert_eq!(seen, [0, 0, 834, 0]);
-    }
-
-    #[test]
-    fn a_line_is_for_what_changed() {
-        let mib = |n: u64| n << 20;
-        assert!(is_news(mib(64), 0) && !is_news(mib(63), 0) && !is_news(mib(100), mib(64)) && is_news(mib(128), mib(64)) && is_news(mib(20), mib(80)) && !is_news(0, mib(20)));
-        assert_eq!(in_words(None), "Windows does not say of what");
-        assert_eq!(in_words(Some([0; 5])), "none of the process' card memory is demoted");
-        assert!(in_words(Some([mib(32), 0, 0, mib(1), mib(2)])).starts_with("32 MiB of what nobody shows, 0 of low-priority"));
-        assert!(in_words(Some([0, 0, 0, mib(1), mib(2)])).contains(" 3 of buffers"));
-    }
-
-    #[test]
-    fn windows_answers_what_it_moved_out() {
-        let Some(gpu) = Gpu::get() else { return };
-        // SAFETY: a plain question.
-        let luid = unsafe { gpu.device.GetAdapterLuid() };
-        match by_rank(luid) {
-            Some(all) => println!("moved out, by rank: {:?} MiB", all.map(|bytes| bytes >> 20)),
-            None => println!("Windows did not answer what it moved out (skipped)"),
-        }
     }
 
     #[test]

@@ -6,5 +6,9 @@ rem does not contain them. Used on AMD Radeon RDNA 2/3/3.5/4 cards and for FSR 3
 rem Started from PowerShell 7, Windows PowerShell would look for its own commands (Get-FileHash) in the wrong place.
 set "PSModulePath="
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\get-amd-fsr.ps1" %*
+set "RC=%errorlevel%"
+rem Where a start of the game waits for the files this window closes by itself, unless something went wrong.
+if defined XIAOHU_FETCH_NO_PAUSE if "%RC%"=="0" exit /b 0
 echo.
 pause
+if defined XIAOHU_FETCH_NO_PAUSE exit /b %RC%

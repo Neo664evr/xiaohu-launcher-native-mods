@@ -10,11 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::SystemInformation::*;
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, OpenThread, SetProcessDefaultCpuSets, SetThreadSelectedCpuSets, THREAD_SET_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetProcessDefaultCpuSets, SetThreadSelectedCpuSets};
 
 /// The fewest cores of a piece the game is kept to: the console gives it seven, and six with two threads each have carried it.
 const LEAST: usize = 6;
@@ -143,49 +140,6 @@ pub(crate) fn anywhere() {
     }
 }
 
-/// Where work may lie that nobody waits for: the slower cores of a processor with two kinds, if there are four or more; else the last quarter of twelve
-/// processors and more, whole cores of them. With fewer nowhere. `all`: Windows' names in their order, each with its kind (the higher the faster).
-fn aside_of(all: &[(u32, u8)]) -> Vec<u32> {
-    let best = all.iter().map(|one| one.1).max();
-    let slower: Vec<u32> = all.iter().filter(|one| Some(one.1) < best).map(|one| one.0).collect();
-    if slower.len() >= 4 {
-        return slower;
-    }
-    let last = if all.len() >= 12 { (all.len() / 4).next_multiple_of(2) } else { 0 };
-    all[all.len() - last..].iter().map(|one| one.0).collect()
-}
-
-/// These on this PC, or the `last` so many.
-pub(crate) fn aside(last: Option<usize>) -> Vec<u32> {
-    if crate::panels::on_wine() {
-        return Vec::new();
-    }
-    // SAFETY: as in [`processors`].
-    let ask = |at: *mut u8, room, bytes: &mut u32| unsafe { GetSystemCpuSetInformation(at.cast(), room, bytes, GetCurrentProcess(), 0) };
-    // (The kind stands behind the last cache and the node.)
-    let of = |e: &Vec<u8>| (number(&e[8..12]) as u32, e[18]);
-    let all: Vec<(u32, u8)> = entries(0, ask).iter().filter(|e| e.len() >= 19 && number(&e[4..8]) == 0).map(of).collect();
-    match last {
-        Some(last) => all[all.len().saturating_sub(last)..].iter().map(|one| one.0).collect(),
-        None => aside_of(&all),
-    }
-}
-
-/// Thread `id` of this process works on the processors `there` from now on: a wish, as in [`keep`]. Whether Windows takes it.
-pub(crate) fn puts_aside(id: u32, there: &[u32]) -> bool {
-    // SAFETY: a handle for the one call, closed behind it, and names Windows gave.
-    unsafe {
-        let thread = OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, id);
-        // (It has ended.)
-        if thread.is_null() {
-            return false;
-        }
-        let done = SetThreadSelectedCpuSets(thread, there.as_ptr(), there.len() as u32) != 0;
-        CloseHandle(thread);
-        done
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::System::Threading::GetProcessDefaultCpuSets;
@@ -263,24 +217,5 @@ mod tests {
         // (On a processor of one piece both change nothing.)
         keep(false);
         anywhere();
-    }
-
-    #[test]
-    fn what_nobody_waits_for_has_the_slower_cores_or_the_last_ones() {
-        let pc = |fast: u32, slow: u32| (0..fast + slow).map(|n| (256 + n, u8::from(n < fast))).collect::<Vec<_>>();
-        let of = |fast, slow| aside_of(&pc(fast, slow)).iter().map(|id| id - 256).collect::<Vec<_>>();
-        assert_eq!(of(12, 8), (12..20).collect::<Vec<_>>());
-        assert_eq!([of(16, 0), of(12, 0), of(14, 2)], [vec![12, 13, 14, 15], vec![8, 9, 10, 11], vec![12, 13, 14, 15]]);
-        assert_eq!(of(32, 0).len(), 8);
-        assert!(of(8, 0).is_empty() && aside_of(&[]).is_empty());
-        if crate::panels::on_wine() {
-            return;
-        }
-        // SAFETY: a plain question.
-        let me = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
-        // (All of them, so that no other test is slower.)
-        let all = aside(Some(usize::MAX));
-        assert!(!all.is_empty() && puts_aside(me, &all) && !puts_aside(0, &all));
-        assert_eq!(aside(Some(1)), all[all.len() - 1..]);
     }
 }

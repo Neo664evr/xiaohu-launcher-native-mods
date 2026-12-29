@@ -224,7 +224,7 @@ fn another_process_compiles_what_is_missing() {
         let pack = Arc::new(Pack::open(&pack).unwrap());
         let pipelines = Pipelines::with(&gpu.device, pack.clone(), 0, Some(open(&kept).unwrap())).unwrap();
         let pipelines = pipelines.finishing(finished(&gpu.device, Some(&kept)));
-        let ended = work(pipelines, &pack, &[list], Vec::new(), 4, ByGame::handed().as_ref());
+        let ended = work(pipelines, &pack, &[list], Vec::new(), 4, ByGame::handed().as_ref(), None);
         gone(if ended.is_ok() { 0 } else { 5 });
     }
     if !pack.is_file() || !engine.is_file() {
@@ -307,8 +307,8 @@ fn a_pipeline_the_driver_crashes_on_does_not_stop_the_others() {
         filling::watch(move |now| now.own > before + 6 * TAKEN as u64);
         let pack = Arc::new(Pack::open(&pack).unwrap());
         let pipelines = Pipelines::with(&gpu.device, pack.clone(), 0, Some(open(&kept))).unwrap();
-        let pipelines = pipelines.finishing(finished(&gpu.device, Some(&kept))).without(known_broken(&gpu.device, Some(&kept)).map(|broken| broken.trying()));
-        let ended = work(pipelines, &pack, &[list], Vec::new(), 4, ByGame::handed().as_ref());
+        let pipelines = pipelines.finishing(finished(&gpu.device, Some(&kept))).without(known_broken(&gpu.device, Some(&kept)));
+        let ended = work(pipelines, &pack, &[list], Vec::new(), 4, ByGame::handed().as_ref(), None);
         gone(if ended.is_ok() { 0 } else { 5 });
     }
     let folder = test_folder("crashing");
@@ -346,10 +346,10 @@ fn a_pipeline_the_driver_crashes_on_does_not_stop_the_others() {
     println!("{came:?}, {far:?}, {count} starts");
     assert_eq!(came, Ok(true));
     assert!(forward && far.made == far.missing && far.done == far.work, "{far:?}");
-    assert_eq!(named(), ["for good: compute 0000000000000003", "for good: compute 0000000000000008"]);
+    assert_eq!(named(), ["compute 0000000000000003", "compute 0000000000000008"]);
     assert_eq!(open(&kept).len() as u64, ALL - 2);
-    // Each of the two crashed twice alone, and once among others, maybe together; the third once at the most by itself.
-    assert!((6..=8).contains(&count), "{count} starts");
+    // Each of the two crashed twice, among others or alone; the third once at the most by itself.
+    assert!((4..=6).contains(&count), "{count} starts");
     // The next start leaves them alone and has nothing left to do.
     let (came, far, count, _) = start(CRASHING);
     assert_eq!((came, far.looked as u64, far.missing, count), (Ok(true), ALL, 0, 1));
@@ -370,12 +370,6 @@ fn a_pipeline_the_driver_crashes_on_does_not_stop_the_others() {
     let (came, _, count, _) = start("the start");
     assert!(came.is_err_and(|why| why.contains("ended with")) && count == Runs::IDLE as usize, "{count} starts");
     assert_eq!(named().len(), 2);
-    // The list as 4.0.0 wrote it, and one of the two had only lacked memory then: that one is made, the other crashes once more and stays out.
-    let list = std::fs::read_to_string(kept.join(broken::FILE)).unwrap();
-    std::fs::write(kept.join(broken::FILE), list.replace("for good: ", "")).unwrap();
-    let (came, _, count, _) = start("0000000000000008!");
-    assert_eq!((came, count, named()), (Ok(true), 2, vec!["for good: compute 0000000000000008".to_owned()]));
-    assert_eq!(open(&kept).len() as u64, ALL - 1);
     let _ = std::fs::remove_file(&program);
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -450,6 +444,114 @@ fn what_a_pipeline_costs() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A folder with an empty list, and a sheet.
+fn list_and_sheet(name: &str) -> (PathBuf, Shared) {
+    let at = std::env::temp_dir().join(format!("xiaohu-native-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).unwrap();
+    (at, Shared::new().unwrap())
+}
+
+/// What the driver never comes back from ends the process that compiles, also while the PC has no memory left, and is left out by the second time at the latest.
+#[test]
+fn a_pipeline_without_an_end_does_not_hold_up_the_step_before_play() {
+    let (at, sheet) = list_and_sheet("endless");
+    let list = || Broken::open(&at, &[1; compiled::HEAD]).trying();
+    let (never, soon) = (Duration::from_secs(3600), Duration::ZERO);
+    let mut at_work = AtWork::default();
+    assert_eq!(at_work.looks(&sheet.hand, soon, soon), None);
+    let place = sheet.hand.begins(5, &"compute 5").unwrap();
+    // Among others, then alone; and one that is through is forgotten.
+    assert_eq!(at_work.looks(&sheet.hand, never, soon), None);
+    assert_eq!(at_work.looks(&sheet.hand, soon, never), Some(Endless { at: place, name: 5, alone: false }));
+    let suspects = who_it_was(Some(&list()), &sheet, false, true);
+    assert_eq!(suspects, HashMap::from([(5, place)]));
+    assert_eq!(at_work.looks(&sheet.hand, soon, soon), None, "nobody has begun with it");
+    sheet.hand.alone(place);
+    assert_eq!(at_work.looks(&sheet.hand, soon, never), None);
+    let one = at_work.looks(&sheet.hand, never, soon).unwrap();
+    assert!(one.alone && at_work.0.len() == 1);
+    // While the PC has no memory left: for now. This round goes on without it.
+    sheet.hand.blames(false);
+    assert_eq!(at_work.looks(&sheet.hand, never, soon), Some(Endless { at: place, name: 5, alone: true }), "that nobody blames it changes nothing");
+    leaves_out(Some(&list()), &sheet, &one, true);
+    assert!(sheet.listed.load(Acquire) == 1 && sheet.hand.aside().contains(&5) && broken::tries_some(&at));
+    assert!(who_it_was(Some(&list()), &sheet, true, true).is_empty() && at_work.looks(&sheet.hand, soon, soon).is_none());
+    // The next start tries it again, and again there is none: that was its second chance.
+    let sheet = Shared::new().unwrap();
+    let place = sheet.hand.begins(5, &"compute 5").unwrap();
+    sheet.hand.alone(place);
+    leaves_out(Some(&list()), &sheet, &Endless { at: place, name: 5, alone: true }, true);
+    assert!(list().has(5) && !broken::tries_some(&at) && sheet.hand.aside().is_empty() && sheet.hand.at_work().is_empty());
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// The word "for good" on the list outlives a process that finds the PC without memory, and "for now" is not said for ever.
+#[test]
+fn what_is_on_the_list_for_good_stays_there() {
+    let (at, sheet) = list_and_sheet("for-good");
+    let list = || Broken::open(&at, &[1; compiled::HEAD]).trying();
+    let crashes = |name: Name, amds| {
+        let place = sheet.hand.begins(name, &format!("compute {name}")).unwrap();
+        sheet.hand.alone(place);
+        assert!(who_it_was(Some(&list()), &sheet, true, amds).is_empty());
+        sheet.hand.ends(place);
+    };
+    list().never_ends(5, "compute 5");
+    crashes(5, true);
+    assert!(list().has(5) && !broken::tries_some(&at));
+    assert!(std::fs::read_to_string(at.join(broken::FILE)).unwrap().contains(" endless: compute 5"));
+    // Crashed while the PC had no memory left: for now at first. Again: for good, with AMD's compiler. Else it is tried at each start, as ever.
+    crashes(6, true);
+    assert!(!list().has(6) && broken::tries_some(&at));
+    crashes(6, true);
+    assert!(list().has(6) && !broken::tries_some(&at));
+    crashes(7, false);
+    crashes(7, false);
+    assert!(!list().has(7) && broken::tries_some(&at));
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+#[test]
+fn nobody_waits_for_ever_for_a_driver_that_does_not_come_back() {
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let ends = |runs: &mut Runs, listed: u32, took: Duration| {
+        let enough = runs.waited_enough(Some(NO_END as i32), listed, 1, took);
+        assert!(runs.again(Far { looked: 9, missing: 9, made: 1, ..Far::default() }, listed, true));
+        enough
+    };
+    // Two that hang, each found by two ends: among others, and alone. The step goes on.
+    let mut runs = Runs::default();
+    assert_eq!([(0, 9), (1, 2), (1, 5), (2, 2)].map(|(listed, took)| ends(&mut runs, listed, minutes(took))), [false; 4]);
+    // Nothing is found out any more.
+    assert_eq!([2; 4].map(|listed| ends(&mut runs, listed, minutes(5))), [false, false, false, true]);
+    // One after another: for forty minutes. (Five are found in 35, and the five of the sixth are too much.)
+    let mut runs = Runs::default();
+    assert_eq!((0..100u32).take_while(|n| !ends(&mut runs, n.div_ceil(2), minutes(if n % 2 == 0 { 5 } else { 2 }))).count(), 10);
+    // A crash is none of these.
+    assert!([Some(1), None, Some(0xc000_0005_u32 as i32)].into_iter().all(|code| !runs.waited_enough(code, 0, 0, minutes(60))));
+    // Three hangs without a find or progress must not trip the limit of three crashes before the fourth hang does; progress stays put while scanning.
+    let mut runs = Runs::default();
+    let seen = runs.far(Far { looked: 9, missing: 9, made: 4, work: 90, done: 40 }, false);
+    let mut outcomes = Vec::new();
+    for _ in 0..4 {
+        let enough = runs.waited_enough(Some(NO_END as i32), 0, 0, minutes(5));
+        let goes_on = runs.again(Far { looked: 9, missing: 9, made: 0, ..Far::default() }, 0, true);
+        outcomes.push((enough, goes_on));
+        assert_eq!(runs.far(Far { looked: 2, missing: 0, made: 0, work: 0, done: 0 }, false), seen);
+    }
+    assert_eq!(outcomes, [(false, true), (false, true), (false, true), (true, true)]);
+    assert_eq!(runs.crashes, 0);
+    // On tight memory a fruitless hang takes 10 minutes and counts in full toward the 40-minute cap.
+    let mut runs = Runs::default();
+    assert_eq!([minutes(10); 4].map(|took| runs.waited_enough(Some(NO_END as i32), 0, 0, took)), [false, false, false, true]);
+    // Three fruitless real crashes still trip IDLE.
+    let mut runs = Runs::default();
+    assert_eq!([0; 3].map(|_| runs.again(Far::default(), 0, false)), [true, true, false]);
+    assert!(Runs::AMONG == ENDLESS && Runs::PATIENCE > ENDLESS * 2 + ENDLESS_ALONE * 2);
+    assert!(NOTHING_CAME > ENDLESS * 2 && NOTHING_CAME > ENDLESS_ALONE * 2);
+}
+
 /// What is to be compiled anew goes, and what says what there is to compile stays.
 #[test]
 fn a_new_beginning_takes_away_only_what_can_be_compiled_again() {
@@ -461,12 +563,12 @@ fn a_new_beginning_takes_away_only_what_can_be_compiled_again() {
         all.sort();
         all
     };
-    for name in ["pipelines.bin", "pipelines.list", "broken.txt", "ready-1.bin", "finished-2.bin", "created.bin", "drawn.bin", "places.bin", "ready-notes.txt"] {
+    for name in ["pipelines.bin", "pipelines.list", "broken.txt", "ready-1.bin", "finished-2.bin", "created.bin", "drawn.bin", "places.bin", "ready-notes.txt", "in-hand.bin"] {
         std::fs::write(at.join(name), "x").unwrap();
     }
     assert_eq!(gone_from(&at, false).unwrap(), 1);
-    assert_eq!(there().len(), 8);
-    assert_eq!(gone_from(&at, true).unwrap(), 4);
+    assert_eq!(there().len(), 9);
+    assert_eq!(gone_from(&at, true).unwrap(), 5);
     assert_eq!(there(), ["created.bin", "drawn.bin", "places.bin", "ready-notes.txt"]);
     std::fs::remove_dir_all(&at).unwrap();
 }
@@ -493,4 +595,49 @@ fn a_new_beginning_is_not_kept_from_looking() {
     assert_eq!(std::env::var(LOOKS).unwrap_or_default(), std::env::var("STAYS").unwrap());
     assert!(std::env::var(ANEW).is_err());
     assert_eq!((not_now("later: 5 GB are free"), not_now("0"), not_now("")), (Some("5 GB are free"), None, None));
+}
+
+#[test]
+fn what_amds_driver_compiled_is_asked_for_once_more_by_another_process() {
+    let folder = test_folder("driver-kept");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (proof, finished) = (Proof { folder: folder.clone() }, folder.join("finished-5b2c.bin"));
+    let has_list = || std::fs::write(&finished, b"names").unwrap();
+    // A few, or nothing Windows keeps: nobody looks.
+    has_list();
+    proof.begins(Proof::MUCH - 1);
+    assert!(!proof.wants_another(Some(&finished)) && finished.exists());
+    proof.begins(Proof::MUCH);
+    assert!(!proof.wants_another(None) && proof.read().is_empty());
+    // Many: once, with nothing on the list. The other process finds as many to make, whatever the driver has kept, and then it is over.
+    proof.begins(Proof::MUCH);
+    assert!(proof.wants_another(Some(&finished)) && !finished.exists());
+    has_list();
+    proof.begins(Proof::MUCH);
+    assert!(!proof.wants_another(Some(&finished)) && finished.exists() && proof.read().is_empty());
+    // Its files are made by a process of their own, once, and that counts for nothing else.
+    assert!(proof.write(Proof::OPENED) && !proof.wants_another(Some(&finished)) && proof.read().is_empty());
+    assert!(proof.write(Proof::OPENED));
+    proof.begins(Proof::MUCH);
+    assert_eq!(proof.read(), "0");
+    // A driver that keeps nothing: its files are as good as empty for each process. They are made, all is compiled, once more, and that is the end.
+    let _ = std::fs::remove_file(folder.join(Proof::FILE));
+    let mut ends = Vec::new();
+    while ends.len() < 10 {
+        if proof.only_opens(true) {
+            ends.push("opened");
+            continue;
+        }
+        proof.begins(Proof::MUCH);
+        has_list();
+        if !proof.wants_another(Some(&finished)) {
+            break;
+        }
+        ends.push("compiled");
+    }
+    assert_eq!(ends, ["opened", "compiled"]);
+    assert!(!proof.only_opens(false));
+    // (For whoever starts these processes and does not know the number it is a crash of AMD's kind, and not one of anybody else's.)
+    assert_eq!(ONCE_MORE >> 30, 2);
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -16,8 +16,6 @@ struct Line {
     name: String,
     /// `None`: the program takes no nought from the host.
     zero: Option<u32>,
-    /// It binds what the usual form does, whose binding data has this digest.
-    like: Option<String>,
     built: Vec<String>,
 }
 
@@ -25,12 +23,9 @@ impl Line {
     fn read(text: &str) -> Self {
         let words: Vec<&str> = text.split_whitespace().collect();
         let [group, name, zero, built @ ..] = &words[..] else { panic!("programs.txt: `{text}`") };
-        assert!(["ground", "boned", "leaves", "light", "surface", "rest", "base", "same"].contains(group), "programs.txt: `{text}`");
+        assert!(["ground", "boned", "leaves", "rest", "base", "same"].contains(group), "programs.txt: `{text}`");
         assert!(built.iter().all(|b| ["chain", "halves", "words", "wide"].contains(b)), "programs.txt: `{text}`");
-        let like = zero.strip_prefix('=').map(str::to_owned);
-        assert_eq!(like.is_some(), ["light", "surface"].contains(group), "programs.txt: `{text}`");
-        assert!(like.as_ref().is_none_or(|l| l.len() == 16 && built.is_empty()), "programs.txt: `{text}`");
-        Self { group: (*group).to_owned(), name: (*name).to_owned(), zero: zero.parse().ok(), like, built: built.iter().map(|b| (*b).to_owned()).collect() }
+        Self { group: (*group).to_owned(), name: (*name).to_owned(), zero: zero.parse().ok(), built: built.iter().map(|b| (*b).to_owned()).collect() }
     }
 
     fn has(&self, what: &str) -> bool {
@@ -44,7 +39,7 @@ impl Line {
 
     /// Whether it stands in the place of the translation as it is.
     fn stands(&self) -> bool {
-        ["ground", "boned", "leaves", "light", "surface"].contains(&&*self.group)
+        ["ground", "boned", "leaves"].contains(&&*self.group)
     }
 }
 
@@ -61,7 +56,7 @@ fn compile(dxc: &Path, folder: &Path, name: &str, defines: &[&str], to: &Path) -
     let run = Command::new(dxc)
         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-Qstrip_debug", "-DXIAOHU_VIEW_HEAP_SIZE=1000000u"])
         // (Compared with the title's program in the order of its sums: `shaders/replace` of the translating engine has the same mark.)
-        .args(["-Gis", "-enable-16bit-types"].into_iter().filter(|word| text.lines().any(|l| l.trim().strip_prefix("// xiaohu-dxc: ") == Some(*word))))
+        .args(text.lines().any(|l| l.trim() == "// xiaohu-dxc: -Gis").then_some("-Gis"))
         .args(defines.iter().map(|d| format!("-D{d}")))
         .arg(&from)
         .arg("-Fo")
@@ -123,9 +118,6 @@ pub fn make(dxc: &Path, base: &Path) {
                         }
                         if line.has("wide") {
                             widen(dxc, &tools, &usual, &at(line, ".wide"))?;
-                            if pair.is_some() {
-                                widen(dxc, &tools, &at(line, ".pair"), &at(line, ".pair-wide"))?;
-                            }
                         }
                         Ok(())
                     };
@@ -150,9 +142,8 @@ pub fn make(dxc: &Path, base: &Path) {
             all.extend(&code);
             format!("Some(&all[{}..{}])", all.len() - code.len(), all.len())
         };
-        let pairs = line.has("halves") || line.has("words");
-        let (code, pair, wide, pair_wide) = (put(line.stands(), ""), put(pairs, ".pair"), put(line.has("wide"), ".wide"), put(pairs && line.has("wide"), ".pair-wide"));
-        out += &format!("        Own {{ hash: 0x{hash}, stage: {stage:?}, words: {}, zero: {:?}, like: {:?}, code: {code}, pair: {pair}, wide: {wide}, pair_wide: {pair_wide} }},\n", line.has("words"), line.zero, line.like);
+        let (code, pair, wide) = (put(line.stands(), ""), put(line.has("halves") || line.has("words"), ".pair"), put(line.has("wide"), ".wide"));
+        out += &format!("        Own {{ hash: 0x{hash}, stage: {stage:?}, words: {}, zero: {:?}, code: {code}, pair: {pair}, wide: {wide} }},\n", line.has("words"), line.zero);
     }
     out += "    ]\n}\n";
     std::fs::write(base.join("nvidia.bin"), &all).expect("our programs for NVIDIA's cards");

@@ -62,17 +62,6 @@ try {
     }
     Test-That ((Get-NativePlace @{ XIAOHU_DATA_DIR = "$appHome\data-native" } $repo).Trouble) 'Classic''s saves in the folder of Native: refused'
     Test-That ((Get-NativePlace @{ XIAOHU_NATIVE_CACHE_DIR = "$appHome\cache" } $repo).Trouble) 'Classic''s cache is refused'
-    $two = @(foreach ($n in 'XIAOHU_CACHE_DIR', 'VICTORY_CACHE_DIR') { foreach ($x in "$root\s", "$root\s\in", $root, "$root\t") { [bool](Get-NativePlace @{ XIAOHU_NATIVE_CACHE_DIR = "$root\s"; $n = $x } $repo).Trouble } }) -join ','
-    Test-That ($two -ceq 'True,True,True,False,True,True,True,False') "one folder for the shaders of both is refused, by either name of Classic's line ($two)"
-    # The row "Shader folder": where the shaders may go.
-    $NativeLanguage = 'en'; $gd = "$root\sf\game"; Put "$gd\game_scarlett_master.exe"; Put "$root\sf\mine\letter.txt"; Put "$root\sf\had\pipelines\x.bin"; Put "$root\sf\a file"
-    $m = @{ XIAOHU_CACHE_DIR = "$root\sf\classic"; XIAOHU_NATIVE_CACHE_DIR = "$root\sf\native" }
-    $may = { param($e, $f, [int64]$free = 99999) $r = Test-ShaderFolder $e $f $m $repo $gd $free; if ($r.Why) { @('inside', 'write', 'room' | Where-Object { $r.Why.StartsWith(($NativeEnglish["shader_$_"] -split '\{')[0]) })[0] } else { $r.Path.Replace("$root\sf\", '') } }
-    $was = Get-TreeText "$root\sf"
-    $no = @(foreach ($f in "$root\sf\classic", "$root\sf\classic\in", "$gd\shaders", $gd, "$appHome\data\x", "$appHome\data-native", "$root\sf\a file", 'Q?:\x', "$root\sf\a file\x") { & $may 'native' $f }) + @((& $may 'classic' "$root\sf\native\x"), (& $may 'classic' "$appHome\cache-native"), (& $may 'native' "$root\sf\small\one" 2000))
-    Test-That (($no -join ',') -ceq 'inside,inside,inside,inside,inside,inside,write,write,write,inside,inside,room' -and (Get-TreeText "$root\sf") -ceq $was) "not with the other engine, the game, the saves or on a file or a full drive, and nothing is left behind ($($no -join ','))"
-    $yes = @((& $may 'native' "$root\sf\new\deep"), (& $may 'native' "$root\sf\mine"), (& $may 'classic' "$root\sf\mine"), (& $may 'classic' "$root\sf\had\"), (& $may 'native' ''), (& $may 'native' "$root\sf\native")) -join ','
-    Test-That ($yes -ceq 'new\deep,mine\Xiaohu-Shaders-Native,mine\Xiaohu-Shaders-Classic,had,,native' -and [IO.File]::Exists("$root\sf\mine\letter.txt") -and @([IO.Directory]::GetFiles("$root\sf", '.xiaohu-try*', 'AllDirectories')).Count -eq 0) "a new folder, one with shaders, and one inside a folder with other things ($yes)"; $NativeLanguage = ''
     $other = Get-NativePlace @{ XIAOHU_NATIVE_DATA_DIR = "$root\elsewhere" } $repo
     Test-That (-not $other.Trouble -and $other.Data -eq "$root\elsewhere") 'another folder named by hand is taken'
     $throws = { param($p) try { Assert-NativeWrite $p $place; $false } catch { $true } }
@@ -341,7 +330,7 @@ public static class XiaohuCloudTest {
         $every = Read-NativeTable $tree
         Test-That ($every.Count -gt 200 -and @($every.Values | Where-Object { $_.How -notin 'same', 'mapped', 'part', 'always', 'classic', 'needless', 'launcher' }).Count -eq 0 -and -not (Test-NativeWord $every.upscaler.Values 'xess') -and (Test-NativeWord $every.upscaler_mode.Values 'ultra quality')) "the table of this tree can be read ($($every.Count) rows)"
     }
-    Test-That ((Get-NativePlayLine '3' 'medium') -ceq 'console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=2x' -and (Get-NativePlayLine '6' 'high') -ceq 'console=series-x;resolution=2560x1440;upscaler_mode=0.75;frame_generation=2x;frame_rate=uncapped' -and (Get-NativePlayLine '16') -ceq 'console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=off;ray_tracing=off;launcher_ram16_profile=1') 'the mode of the Play page in Classic''s own words'
+    Test-That ((Get-NativePlayLine '3' 'medium') -ceq 'console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=2x' -and (Get-NativePlayLine '6' 'high') -ceq 'console=series-x;resolution=2560x1440;upscaler_mode=ultra quality;frame_generation=2x;frame_rate=uncapped' -and (Get-NativePlayLine '16') -ceq 'console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=off;ray_tracing=off;launcher_ram16_profile=1') 'the mode of the Play page in Classic''s own words'
 
     # ---- Its program: a stand-in ----
     $code = 'using System;using System.IO;using System.Threading;class P{static int Main(string[] a){var e=(Func<string,string>)(n=>Environment.GetEnvironmentVariable(n)??"");string how=e("XIAOHU_NATIVE_TEST");Console.OutputEncoding=new System.Text.UTF8Encoding(false);' +
@@ -434,11 +423,31 @@ public static class XiaohuCloudTest {
     $st = New-NativeProgress; $t0 = [datetime]'2026-12-28T12:00:00'
     foreach ($l in @('step 1 2 shaders.programs 0 0', 0), @('step 1 2 shaders.programs 0 1000', 1), @('noise', 5), @('step 1 2 shaders.programs 100 1000', 61), @('step 1 2 shaders.programs 90 1000', 61)) { Add-NativeLine $st $l[0] $t0.AddSeconds($l[1]) }
     $t = Get-NativeProgressText $st 'en'
-    Test-That ($t.What -ceq $NativeEnglish.step_programs -and $t.How -ceq '10 % of step 1 of 2, about 11 min left') "how far it is, and how long still ($($t.How))"
+    Test-That ($t.What -ceq $NativeEnglish.step_programs -and $t.How -ceq '10 % of step 1 of 2, about 10 min left' -and $t.About -ceq $NativeEnglish.prepare_about) "how far it is, and how long still ($($t.How))"
     Add-NativeLine $st 'step 2 2 preload.step.build 0 10 0 99' $t0.AddSeconds(700)
     $t = Get-NativeProgressText $st 'en'
     Test-That ($t.What -ceq $NativeEnglish.step_pipelines -and $t.How -ceq '0 % of step 2 of 2') "the next step begins at nought ($($t.How))"
     Test-That ($null -eq (ConvertFrom-NativeLine 'step one of many') -and $null -eq (ConvertFrom-NativeLine '')) 'other words are no progress'
+    # A hanging pipeline freezes ETA and tells the player what is going on, then clears once progress moves again.
+    $st = New-NativeProgress
+    Add-NativeLine $st 'step 1 1 preload.step.build 0 1000' $t0
+    Add-NativeLine $st 'step 1 1 preload.step.build 100 1000' $t0.AddSeconds(60)
+    $t1 = Get-NativeProgressText $st 'en'
+    Add-NativeLine $st 'step 1 1 preload.step.build 100 1000' $t0.AddSeconds(120)
+    $t2 = Get-NativeProgressText $st 'en'
+    $hangLine = 'native         a pipeline takes this driver too long (10 of 100 are made): it is made alone or left out, and the others go on'
+    Add-NativeLine $st $hangLine $t0.AddSeconds(360)
+    $t3 = Get-NativeProgressText $st 'en'
+    Add-NativeLine $st 'step 1 1 preload.step.build 120 1000' $t0.AddSeconds(380)
+    $t4 = Get-NativeProgressText $st 'en'
+    Test-That ($t1.How -ceq '10 % of step 1 of 1, about 9 min left' -and $t2.How -ceq '10 % of step 1 of 1' -and $t2.About -ceq $NativeTestEnglish.step_waiting -and $t3.About -ceq $NativeTestEnglish.step_waiting -and $t3.How -ceq '10 % of step 1 of 1' -and $t4.About -ceq $NativeEnglish.prepare_about) "a hanging pipeline is shown in words and stops the ETA from climbing ($($t2.How); $($t3.About))"
+    Add-NativeLine $st 'native         the program that makes the pipelines crashed (exit code: 0xc0000005) when it had made 5 of 9; it goes on' $t0.AddSeconds(390)
+    $t5 = Get-NativeProgressText $st 'en'
+    Test-That ($t5.About -ceq $NativeTestEnglish.step_restarted -and $t5.About -notmatch '0x') 'a crash of the compiler is told in plain words'
+    # Half a minute without a step says nothing.
+    $st = New-NativeProgress; foreach ($s in @(0, 0), @(100, 60), @(100, 90)) { Add-NativeLine $st "step 1 1 preload.step.build $($s[0]) 1000" $t0.AddSeconds($s[1]) }
+    Test-That (-not $st.Stalled -and (Get-NativeProgressText $st 'en').How -like '*about 9 min left') 'half a minute without a step is nothing to tell'
+    Test-That (-not (Test-NativeCanSkipPrepare $exe $place)) 'cannot offer play-without-pipelines before pack and game program exist'
 
     # ---- Room on the disk ----
     $d = Get-DriveRootFromPath $repo
@@ -455,10 +464,13 @@ public static class XiaohuCloudTest {
     $cut = Get-NativeSetup $exe $place @{ $d = 10 }
     Put "$(Split-Path $exe -Parent)\native\prepared.txt"; Put "$($place.Cache)\pipelines\pc\pipelines.list" ('x' * 64); Put "$($place.Cache)\pipelines\pc\pipelines.bin" ('x' * 64)
     $empty = Get-NativeSetup $exe $place @{ $d = 10 }
+    Put "$(Split-Path $exe -Parent)\native\$NativeGameProgram" 'MZ'
+    $canSkipEmpty = Test-NativeCanSkipPrepare $exe $place
     Test-That (-not $cut.Pipelines -and $cut.NeedMB -eq 7168 -and $cut.DriverMB -eq 5120 -and -not $empty.Pipelines) 'pipelines broken off in the middle, or emptied, count as missing'
     foreach ($f in 'list', 'bin') { Put "$($place.Cache)\pipelines\pc\pipelines.$f" ('x' * 65) }
     $s = Get-NativeSetup $exe $place @{ $d = 10 }
-    Test-That ($s.Pipelines -and $s.NeedMB -eq 0 -and $s.DriverMB -eq 1024) 'made once, it asks for nothing more'
+    Test-That ($s.Pipelines -and $s.NeedMB -eq 0 -and $s.DriverMB -eq 1024 -and $canSkipEmpty -and -not (Test-NativeCanSkipPrepare $exe $place)) 'made once, it asks for nothing more, and the skip choice is only for missing pipelines'
+    [IO.File]::Delete("$(Split-Path $exe -Parent)\native\$NativeGameProgram")
     # The note that all is made, after another driver or another build of Xiaohu.
     $in = "$(Split-Path $exe -Parent)\native"; $before = 'NVIDIA GeForce RTX 4070 32.0.16.2147'; $after = 'NVIDIA GeForce RTX 4070 32.0.16.3000'
     $ready = { param($card = '') $q = Get-NativeSetup $exe $place @{ $d = 50000 } $card; "$([int]$q.Pipelines)/$($q.NeedMB)/$($q.DriverMB)" }
@@ -506,7 +518,7 @@ public static class XiaohuCloudTest {
     $pcOf = {
         param([hashtable]$with = @{})
         $o = @{ Missing = @(); Build = 26100; Avx2 = 'ok'; Cards = @((& $card 'NVIDIA GeForce RTX 4070' 12000)); Named = ''; AnyCard = $false; VcMissing = @(); Game = 'ok'; Files = @{ State = 'ok'; Name = '' }; Slow = @(); Refused = ''; SmartApp = $false
-            RamMB = [int64]32000; CommitMB = [int64]64000; CommitNowMB = [int64]40000; PageDrives = @('C:\'); Hags = 'on'; OnBattery = $false; Dlss = $true; Microcode = '' }
+            RamMB = [int64]32000; CommitMB = [int64]64000; CommitNowMB = [int64]40000; PageDrives = @('C:\'); Hags = 'on'; OnBattery = $false; Dlss = $true; Fsr = $true; Microcode = '' }
         foreach ($k in $with.Keys) { $o[$k] = $with[$k] }
         $o
     }
@@ -531,6 +543,97 @@ public static class XiaohuCloudTest {
     $ok = @('NVIDIA GeForce GTX 1660 SUPER', 'NVIDIA GeForce RTX 2060', 'NVIDIA GeForce RTX 5060 Laptop GPU', 'NVIDIA TITAN RTX', 'NVIDIA RTX A2000', 'NVIDIA GeForce RTX 9999' | Where-Object { (& $judge @{ Cards = @((& $card $_ 5991)) }) -cne '|' })
     Test-That ($ok.Count -eq 0) "every GTX 16 and RTX with 6 GB may start, and one nobody knows yet ($($ok -join ', '))"
     Test-That ((& $judge @{ Cards = @((& $card 'AMD Radeon RX 6700 XT' 12272)); AnyCard = $true }) -ceq '|' -and (& $judge @{ Cards = @(); Avx2 = ''; Build = 0; Game = '' }) -ceq '|') 'what could not be read stops nobody, nor does the switch for any card'
+    # ---- A Radeon, with the switch for any card ----
+    # Made-up PCs in both orders: what is chosen, and the name Native gets of it, which its own order cannot change.
+    $rx = & $card 'AMD Radeon RX 7800 XT' 16368; $rx66 = & $card 'AMD Radeon RX 6600' 8176; $amdSmall = & $card 'AMD Radeon(TM) Graphics' 512; $amdLarge = & $card 'AMD Radeon 780M Graphics' 16384
+    $rtx = & $card 'NVIDIA GeForce RTX 4070' 12282; $uhd = & $card 'Intel(R) UHD Graphics 770' 128
+    $both = {
+        param($of, $any, $named = '')
+        (@(foreach ($cards in $of, @($of[($of.Count - 1)..0])) { $p = & $pcOf @{ Cards = @($cards); AnyCard = $any; Named = $named }; $c = Select-NativeCard $p; "$($c.Name)=$(Get-NativeCardToName $p $c)" }) | Select-Object -Unique) -join ' or '
+    }
+    $said = @((& $both @($rx, $amdSmall) $true), (& $both @($rx66, $amdLarge) $true), (& $both @($rtx, $amdSmall) $true), (& $both @($rx, $uhd) $true), (& $both @($rx, $rtx) $true), (& $both @($rx, $rtx) $false)) -join '; '
+    Test-That ($said -ceq ('{0}={0}; {1}={1}; {2}={2}; {0}={0}; {0}={0}; {2}={2}' -f $rx.Name, $rx66.Name, $rtx.Name)) "a card of its own before one in the processor, then the larger; and Native is told which ($said)"
+    $said = @((& $both @($rx, $rtx) $true '#2'), (& $both @($rx, $rtx) $true '4070'), (& $both @(, $rx) $true)) -join '; '
+    Test-That ($said -ceq ('{0}={0}; {1}=; {0}=' -f $rx.Name, $rtx.Name)) "a number of Classic's is no choice, a name is, and one card alone needs none ($said)"
+    # A starter file: always a Radeon, also beside a larger card of NVIDIA's and whatever Classic has named; and never a small one Native does not see.
+    $rtx90 = & $card 'NVIDIA GeForce RTX 4090' 24564; $unsaid = & $card 'AMD Radeon RX 6800' 0
+    $env:XIAOHU_NATIVE_TRY = 'radeon'
+    try {
+        $said = @((& $both @($rtx90, $rx) $true), (& $both @($rtx, $rx66, $amdSmall) $true), (& $both @($rtx90, $rx) $true '4090'), (& $both @($rtx90, $rx, $rx66) $true '6600'), (& $both @($rtx90, $rx) $true '#1'), (& $both @($rtx, $unsaid) $true), (& $both @(, $rx) $true)) -join '; '
+        $none = @((& $judge @{ Cards = @($rtx, $amdSmall); AnyCard = $true }), (& $judge @{ Cards = @(, $rtx); AnyCard = $true }), (& $judge @{ Cards = @(, $amdSmall); AnyCard = $true })) -join '; '
+    } finally { Remove-Item Env:XIAOHU_NATIVE_TRY }
+    Test-That ($said -ceq ('{0}={0}; {1}={1}; {0}={0}; {1}={1}; {0}={0}; {2}={2}; {0}=' -f $rx.Name, $rx66.Name, $unsaid.Name)) "a starter file takes the Radeon and names it ($said)"
+    $env:XIAOHU_NATIVE_TRY = 'radeon-rays'
+    try { $small = @($rx66, $rx, $unsaid | ForEach-Object { "$((Get-NativeClosed (& $pcOf @{ Cards = @(, $_); AnyCard = $true })).Key)" }) -join '|' } finally { Remove-Item Env:XIAOHU_NATIVE_TRY }
+    $env:XIAOHU_NATIVE_TRY = 'radeon'
+    try { $small += "/$((Get-NativeClosed (& $pcOf @{ Cards = @(, $rx66); AnyCard = $true })).Key)" } finally { Remove-Item Env:XIAOHU_NATIVE_TRY }
+    Test-That ($small -ceq 'try_rays_small||/') "the file with rays asks for 12 GB, the other does not ($small)"
+    Test-That ($none -ceq ('{0}|; {0}|; |' -f ($NativeTestEnglish.try_no_radeon -f $rtx.Name))) "without a Radeon Native can draw with it says so ($none)"
+    $old = @('AMD Radeon RX 5700 XT', 'AMD Radeon RX 5500M', 'AMD Radeon RX 580 Series', 'Radeon RX 550X', 'AMD Radeon RX Vega 56', 'AMD Radeon(TM) Vega 8 Graphics', 'AMD Radeon(TM) RX Vega 11 Graphics', 'AMD Radeon VII', 'AMD Radeon R9 390', 'AMD Radeon(TM) R7 Graphics', 'AMD Radeon HD 7970', 'AMD Radeon Pro W5700', 'Radeon Pro WX 7100')
+    $new = @('AMD Radeon RX 6400', 'AMD Radeon RX 6500 XT', 'AMD Radeon RX 6950 XT', 'AMD Radeon RX 7900 XTX', 'AMD Radeon RX 7700S', 'AMD Radeon RX 9070 XT', 'AMD Radeon RX 9060 XT', 'AMD Radeon(TM) Graphics', 'AMD Radeon(TM) 780M', 'AMD Radeon Pro W6800', 'AMD Radeon PRO W7900', 'NVIDIA GeForce RTX 5060', 'NVIDIA GeForce RTX 5070 Ti')
+    $wrong = @($old | Where-Object { -not (Test-NativeOldRadeon $_) }) + @($new | Where-Object { Test-NativeOldRadeon $_ })
+    $shut = & $judge @{ Cards = @((& $card 'AMD Radeon RX 5700 XT' 8176)); AnyCard = $true }
+    Test-That ($wrong.Count -eq 0 -and $shut -ceq "AMD Radeon RX 5700 XT$($NativeTestEnglish.pc_old_radeon.Substring(3))|") "a Radeon without mesh shaders is refused in plain words, no other ($($wrong -join ', '); $shut)"
+    Test-That ((& $judge @{ Cards = @((& $card 'AMD Radeon RX 9070 XT' 16304 '32.0.21030.2001')); AnyCard = $true; Hags = 'off'; Dlss = $false }) -ceq '|') 'a Radeon hears nothing of NVIDIA''s driver, DLSS or its frame generation'
+    $line = { param($mode, $mb) Get-NativePlayLine $mode 'medium' $mb 32000 '' '' $true }
+    $said = @((& $line '1' 16368), (& $line '3' 16368), (& $line '1' 8176)) -join ' '
+    Test-That ($said -ceq 'console=series-x;resolution=2560x1440;upscaler_mode=balanced;frame_generation=off;upscaler=fsr;ray_tracing=off console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=off;upscaler=fsr;ray_tracing=off console=series-s;resolution=1920x1080;upscaler_mode=balanced;frame_generation=off;ray_tracing=off;upscaler=fsr') "a Radeon begins with FSR, no rays and no generated frames ($said)"
+    # The starter files: what they ask for goes to Native's programs, whatever the lines say; the two differ in the rays alone.
+    $asked = {
+        param($try, $more = @{})
+        $env:XIAOHU_NATIVE_TRY = $try
+        try {
+            $menu = @{ XIAOHU_NATIVE_ANY_CARD = '0'; XIAOHU_NATIVE_RAY_TRACING = 'software' }; foreach ($k in $more.Keys) { $menu[$k] = $more[$k] }
+            $v = (New-NativeStart $exe 'setup' $place 'D:\My Game' @{} $repo $menu).EnvironmentVariables
+            "$(Test-NativeAnyCard $menu) $($v['XIAOHU_NATIVE_ANY_CARD']) $($v['XIAOHU_NATIVE_RAY_TRACING']) $($v['XIAOHU_NATIVE_FRAME_GENERATION']) $($v['XIAOHU_NATIVE_RECORD'])/$($v.ContainsKey('XIAOHU_NATIVE_TRY'))"
+        } finally { Remove-Item Env:XIAOHU_NATIVE_TRY -ErrorAction SilentlyContinue }
+    }
+    $said = @((& $asked 'radeon'), (& $asked 'radeon-rays'), (& $asked ''), (& $asked 'anything')) -join '; '
+    Test-That ($said -ceq 'True 1 off off rays-off/False; True 1 hardware off rays-on/False; False 0 software  /False; False 0 software  /False') "a starter file counts for its own start alone ($said)"
+    foreach ($f in @('PLAY-NATIVE-RADEON.cmd', 'radeon'), @('PLAY-NATIVE-RADEON-RAYS.cmd', 'radeon-rays')) {
+        $text = [IO.File]::ReadAllText((Join-Path $tree $f[0]))
+        Test-That ($text.Contains("set `"XIAOHU_NATIVE_TRY=$($f[1])`"") -and $text.Contains('call "%~dp0Xiaohu-Launcher.cmd"') -and $text -notmatch '[^\x00-\x7F]' -and $text -notmatch 'setx|victory-settings') "$($f[0]) opens the launcher and writes nothing"
+    }
+    $env:XIAOHU_NATIVE_ANY_CARD = '1'; $a = "$(Test-NativeAnyCard @{}) $(Test-NativeAnyCard @{ XIAOHU_NATIVE_ANY_CARD = '0' }) $(Test-NativeAnyCard $null)"; Remove-Item Env:XIAOHU_NATIVE_ANY_CARD
+    Test-That ($a -ceq 'True False True') "the switch is read as Native gets it: the line, then the window ($a)"
+    # AMD's files.
+    $fsr = Join-Path $repo 'amd-sdk\FidelityFX\bin'
+    $handed = { "$(Test-NativeFsr $repo @{})/$([bool](New-NativeStart $exe 'run' $place '' @{} $repo @{}).EnvironmentVariables['XIAOHU_NATIVE_FSR_PATH'])" }
+    $said = @(& $handed); foreach ($f in 'loader', 'framegeneration', 'upscaler') { Put "$fsr\amd_fidelityfx_$($f)_dx12.dll"; $said += & $handed }
+    # (Native needs two of them; and a folder named for Classic that lacks one does not hide it.)
+    [IO.File]::Delete("$fsr\amd_fidelityfx_framegeneration_dx12.dll"); $said += & $handed
+    $env:XIAOHU_FSR_PATH = Join-Path $root 'old fsr'; foreach ($f in 'loader', 'framegeneration') { Put "$env:XIAOHU_FSR_PATH\amd_fidelityfx_$($f)_dx12.dll" }
+    $said += "$(& $handed)=$((Get-NativeFsrDir $repo) -ceq $fsr)"; Remove-Item Env:XIAOHU_FSR_PATH
+    [IO.Directory]::Delete((Join-Path $repo 'amd-sdk'), $true)
+    # (In a folder so deep that Windows PowerShell needs the long form of its path.)
+    $part = 'a long folder name of forty letters, so'; $deep = Join-Path $root ((@($part) * 6) -join '\'); $far = Join-Path $deep 'amd-sdk\FidelityFX\bin'
+    [void][IO.Directory]::CreateDirectory("\\?\$far"); foreach ($f in 'loader', 'framegeneration', 'upscaler') { [IO.File]::WriteAllText("\\?\$far\amd_fidelityfx_$($f)_dx12.dll", 'x') }
+    $said += Test-NativeFsr $deep @{}
+    [IO.Directory]::Delete("\\?\$(Join-Path $root $part)", $true)
+    Test-That (($said -join ' ') -ceq 'False/False False/False False/True True/True True/True True/True=True True') "FSR is there only with the upscaler's file ($said)"
+    # The card was lost: Native's own mark beside its settings.
+    $said = @(Test-NativeCardLost $place); Put "$($place.Title)\watch-the-card.txt" '1'; $said += Test-NativeCardLost $place; [IO.File]::Delete("$($place.Title)\watch-the-card.txt"); $said += Test-NativeCardLost $place
+    Test-That (($said -join ' ') -ceq 'False True False') "a lost card is known until Native starts again ($said)"
+    # The records: the newest of each kind, whole, and without names.
+    $to = Join-Path $root 'sent'; [void][IO.Directory]::CreateDirectory($to)
+    $many = (@(1..3000 | ForEach-Object { "$_.000  frame  one line" }) -join "`n")
+    foreach ($f in 'rays-off-20281228-100000', 'rays-off-20281229-090000', 'rays-on-20281228-235959', 'setup-20281228-080000') { Put "$($place.Logs)\record-$f.txt" "0.000  word  $f`n$many`n9.000  text  of $env:USERPROFILE\x`n" }
+    Put "$($place.Logs)\record-of-something.txt"; Put "$($place.Logs)\xiaohu.log"
+    $got = @(Copy-NativeRecords $place $to); $text = [IO.File]::ReadAllText("$to\record-rays-off-20281229-090000.txt")
+    # A user or a PC with a word for a name: the words stay, a path loses it.
+    $keep = @($env:USERNAME, $env:COMPUTERNAME); $env:USERNAME = 'Max'; $env:COMPUTERNAME = 'AMD'
+    try {
+        Put "$($place.Logs)\record-rays-on-20281230-000000.txt" '1.0 AMD Radeon RX 7800 XT, max 12.0 ms, D:\Max\x, \\AMD\share'
+        [void](Copy-NativeRecords $place $to); $words = [IO.File]::ReadAllText("$to\record-rays-on-20281230-000000.txt")
+        $env:COMPUTERNAME = 'DESKTOP-1AB'; Put "$($place.Logs)\record-rays-on-20281230-000001.txt" 'on desktop-1ab, C: and <'
+        [void](Copy-NativeRecords $place $to); $words += "|$([IO.File]::ReadAllText("$to\record-rays-on-20281230-000001.txt"))"
+    } finally { $env:USERNAME, $env:COMPUTERNAME = $keep }
+    Test-That ($words -ceq '1.0 AMD Radeon RX 7800 XT, max 12.0 ms, D:\<user>\x, \\<PC>\share|on <PC>, C: and <') "a name that is a word spoils no record ($words)"
+    foreach ($f in [IO.Directory]::GetFiles($to, 'record-rays-on-20281230*')) { [IO.File]::Delete($f) }
+    Test-That (($got -join ' ') -ceq 'record-rays-off-20281229-090000.txt record-rays-on-20281228-235959.txt record-setup-20281228-080000.txt' -and @([IO.Directory]::GetFiles($to)).Count -eq 3) "the newest record of each kind goes with the report ($got)"
+    Test-That ($text.Split("`n").Count -eq 3003 -and -not $text.Contains($env:USERPROFILE) -and $text.Contains('of <profile>')) 'a record is whole, and no profile stands in it'
+    foreach ($f in [IO.Directory]::GetFiles($place.Logs)) { [IO.File]::Delete($f) }
+
     $two = @((& $card 'AMD Radeon(TM) 780M Graphics' 16000), (& $card 'NVIDIA GeForce RTX 4060 Laptop GPU' 8188))
     Test-That ((Select-NativeCard (& $pcOf @{ Cards = $two })).Name -like '*4060*' -and (& $judge @{ Cards = $two }) -ceq '|') 'of two cards in a laptop it takes NVIDIA''s'
     $soft = & $judge @{ SmartApp = $true; Build = 19045; Cards = @((& $card 'NVIDIA GeForce RTX 4070' 12000 '32.0.15.7270')); CommitMB = [int64]20000; Slow = @('E:'); Hags = 'off'; OnBattery = $true } @{ Short = $null; Tight = @{ Drive = 'C:'; NeedMB = 9000; FreeMB = 7000 } }
@@ -575,82 +678,6 @@ public static class XiaohuCloudTest {
     }
     Test-That ((Test-NativeModeCut '1' 8151) -and -not (Test-NativeModeCut '3' 8151) -and -not (Test-NativeModeCut '1' 12000) -and -not (Test-NativeModeCut '1' 0)) 'the player is told only where he gets less than he chose'
 
-    # Who has chosen the upscaler's quality before the page: Native's menu, the file of the lines, Classic's menu.
-    $kp = @{ Title = (Join-Path $root 'kept\title'); ClassicIni = (Join-Path $root 'kept\classic.ini') }
-    $said = @("[$(Get-NativeKeptScale @{} $kp)]"); Put $kp.ClassicIni "[picture]`r`nupscaler_mode = performance`r`nupscaler_mode = quality ; mine`r`n"
-    $said += Get-NativeKeptScale @{} $kp; $said += Get-NativeKeptScale @{ XIAOHU_UPSCALER_SCALE = '0.6' } $kp; $said += Get-NativeKeptScale @{ XIAOHU_UPSCALER_SCALE = '' } $kp
-    Put "$($kp.Title)\settings.ini" "upscaler_mode = balanced`r`n"; $said += Get-NativeKeptScale @{ XIAOHU_UPSCALER_SCALE = '0.6' } $kp
-    Put "$($kp.Title)\settings.ini" "upscaler_mode = default`r`n"; $said += Get-NativeKeptScale @{} $kp
-    Put $kp.ClassicIni "upscaler_mode = default`r`n"; $said += "[$(Get-NativeKeptScale @{} $kp)]"
-    Test-That (($said -join ' ') -ceq '[] quality 0.6 quality balanced quality []') "what the player chose by name before the page is known ($($said -join ' '))"
-
-    # So the size of the picture, by all its names.
-    $kp = @{ Title = (Join-Path $root 'kept2\title'); ClassicIni = (Join-Path $root 'kept2\classic.ini') }
-    $said = @("[$(Get-NativeKeptSize @{ XIAOHU_UPSCALER_SCALE = '0.6' } $kp)]"); Put $kp.ClassicIni "[picture]`r`nupscaler_mode = quality`r`nresolution = 2560x1440`r`n"
-    $said += Get-NativeKeptSize @{} $kp; $said += Get-NativeKeptSize @{ VICTORY_NATIVE_SIZE = '1920x1080' } $kp; $said += Get-NativeKeptSize @{ XIAOHU_SETTING_RESOLUTION = '3440x1440' } $kp
-    Put "$($kp.Title)\settings.ini" "resolution = 3840x2160`r`n"; $said += Get-NativeKeptSize @{ XIAOHU_RESOLUTION = '1080p' } $kp
-    Test-That (($said -join ' ') -ceq '[] 2560x1440 1920x1080 3440x1440 3840x2160') "a size the player has chosen is known, wherever it was ($($said -join ' '))"
-    if ([IO.File]::Exists($real)) {
-        $fsNames = @([regex]::Matches((@([IO.File]::ReadAllLines($real)) -match '^resolution \|')[0], '\b(?:XIAOHU|VICTORY)_[A-Z_]+') | ForEach-Object { $_.Value })
-        $body = "${function:Get-NativeKeptSize}"; $lost = @($fsNames | Where-Object { -not $body.Contains("'$_'") })
-        Test-That ($fsNames.Count -ge 6 -and $lost.Count -eq 0) "none of the names the table has for it is left out ($($lost -join ', '))"
-    }
-
-    # ---- The picture at a first start, by the card and the screen ----
-    $fsOf = { param($name, $mb, [int[]]$at) $s = Get-NativeFirstSize $name $mb $at[0] $at[1]; if ($s) { $s } else { '-' } }
-    $screens = @(@(1920, 1080), @(2560, 1080), @(2560, 1440), @(3440, 1440), @(3840, 1600), @(2560, 1600), @(2880, 1800), @(3840, 2160), @(3840, 1080), @(5120, 1440), @(5120, 2160), @(1440, 2560), @(0, 0))
-    $fsRow = { param($name, $mb) @($screens | ForEach-Object { & $fsOf $name $mb $_ }) -join ' ' }
-    $mid = '- - 2560x1440 2560x1440 2560x1440 2560x1440 2560x1440 2560x1440 - - 2560x1440 - -'
-    $top = '- - 2560x1440 2560x1440 2560x1440 2560x1440 2560x1440 3840x2160 - 2560x1440 2560x1440 - -'
-    $fsNone = '- - - - - - - - - - - - -'
-    foreach ($case in @(
-            @('NVIDIA GeForce RTX 5080', 15977, $mid), @('NVIDIA GeForce RTX 5070 Ti', 15922, $mid), @('NVIDIA GeForce RTX 4080 SUPER', 16376, $mid), @('NVIDIA GeForce RTX 4070 Ti SUPER', 16376, $mid),
-            @('NVIDIA GeForce RTX 3090', 24576, $mid), @('NVIDIA GeForce RTX 3090 Ti', 24564, $mid), @('NVIDIA GeForce RTX 4090 Laptop GPU', 16376, $mid), @('NVIDIA GeForce RTX 5090 Laptop GPU', 24463, $mid),
-            @('NVIDIA GeForce RTX 4090', 24564, $top), @('NVIDIA GeForce RTX 5090', 32607, $top),
-            # Full at 1080 lines already, or too slow for its memory, or measured by nobody.
-            @('NVIDIA GeForce RTX 4070', 12282, $fsNone), @('NVIDIA GeForce RTX 5070', 12227, $fsNone), @('NVIDIA GeForce RTX 4070 Ti', 12282, $fsNone), @('NVIDIA GeForce RTX 5070 Ti Laptop GPU', 12227, $fsNone), @('NVIDIA GeForce RTX 3080', 10240, $fsNone),
-            @('NVIDIA GeForce RTX 4060 Ti', 16380, $fsNone), @('NVIDIA GeForce RTX 5060 Ti', 16311, $fsNone), @('NVIDIA GeForce RTX 5060', 8151, $fsNone), @('NVIDIA RTX A4000', 16376, $fsNone), @('AMD Radeon RX 9070 XT', 16304, $fsNone), @('', 0, $fsNone))) {
-        $got = & $fsRow $case[0] $case[1]
-        Test-That ($got -ceq $case[2]) "the first picture with $($case[0]) $($case[1]) ($got)"
-    }
-    # Only where nobody chose: the mode the launcher picks for these cards has it, no other mode does, and all else in the line stays.
-    $plain = Get-NativePlayLine '9' 'medium' 15977 32000; $more = Get-NativePlayLine '9' 'medium' 15977 32000 -Size '2560x1440'
-    Test-That ($plain -like 'console=series-x;resolution=1920x1080;upscaler_mode=balanced;*' -and $more -ceq $plain.Replace('1920x1080', '2560x1440')) "a larger picture, and nothing else ($more)"
-    $fsOther = @(foreach ($m in '1', '2', '3', '4', '5', '6', '7', '16') { if ((Get-NativePlayLine $m 'high' 15977 32000 -Size '3840x2160') -cne (Get-NativePlayLine $m 'high' 15977 32000)) { $m } })
-    Test-That ($fsOther.Count -eq 0 -and (Get-NativePlayLine '9' 'medium' 8151 32000 -Size '2560x1440') -like '*;resolution=1920x1080;*') "a mode with a size of its own keeps it, and a small card 1080 lines ($($fsOther -join ', '))"
-    $fsWide = @{ W = 3440; H = 1440 }
-    $note = { param($mode, $chosen, $kept, $name, $mb, $screen = $fsWide) $n = Get-NativeSizeNote $mode $chosen $kept $name $mb $screen; if ($n) { "$($n.Key):$($n.With -join 'x')" } else { '-' } }
-    $said = @((& $note '9' $false '' 'NVIDIA GeForce RTX 5080' 15977), (& $note '9' $false '' 'NVIDIA GeForce RTX 4090' 24564 @{ W = 3840; H = 2160 }), (& $note '3' $false '' 'NVIDIA GeForce RTX 4070' 12282), (& $note '9' $false '' 'NVIDIA GeForce RTX 4060 Ti' 16380),
-        (& $note '9' $true '' 'NVIDIA GeForce RTX 5080' 15977), (& $note '3' $false '3440x1440' 'NVIDIA GeForce RTX 4070' 12282), (& $note '3' $false '' 'NVIDIA GeForce RTX 5060' 8151), (& $note '1' $false '' 'NVIDIA GeForce RTX 4070' 12282), (& $note '3' $false '' 'NVIDIA GeForce RTX 4070' 12282 @{ W = 1920; H = 1080 }), (& $note '3' $false '' '' 0)) -join ' '
-    Test-That ($said -ceq 'size_larger:1440p size_larger:2160p size_smaller:3440x1440 size_smaller:3440x1440 - - - - - -') "the Play page says so, and tells a wide screen on a smaller card where to raise it ($said)"
-    $s = Get-NativeScreen
-    Test-That ($s.W -ge 0 -and $s.H -ge 0 -and ($s.W -gt 0) -eq ($s.H -gt 0)) "this screen is $($s.W)x$($s.H)"
-
-    # ---- A build that took the PC down ----
-    $lg = Join-Path $root 'build logs'; $down = { $true }; $up = { $false }; $end = { param($w) "2026-12-29 01:00:00 start: scope=all`r`n2026-12-29 01:05:00 end: outcome=$w; exit_code=0`r`n" }
-    $ask = { param($d) "$(Test-BuildTookPcDown $lg $d)" }
-    $got = @((& $ask $down)); Put "$lg\shader-build-20261229-010000.log" "2026-12-29 01:00:00 start: scope=all`r`n2026-12-29 01:04:00 progress: step=2; done=7198/84607"
-    $got += (& $ask $down); $got += (& $ask $up); Put "$lg\shader-build-20261229-020000.log" (& $end 'cancelled'); $got += (& $ask $down)
-    Put "$lg\shader-build-20261229-030000.log" (& $end 'finished'); $got += (& $ask $down); Put "$lg\shader-build-20261229-040000.log" ("`0" * 300); $got += (& $ask $down); Put "$lg\shader-build-20261229-050000.log" (& $end 'failed'); $got += (& $ask $down)
-    Test-That (($got -join ',') -ceq 'False,True,False,True,False,True,True') "only a build without an end behind which the PC went down counts, until one has finished ($($got -join ','))"
-    $names = 'XIAOHU_WORKERS_BY_LAUNCHER', 'XIAOHU_PIPELINE_WORKERS', 'VICTORY_PIPELINE_WORKERS', 'XIAOHU_PRELOAD_THREADS', 'VICTORY_PRELOAD_THREADS', 'XIAOHU_PRELOAD_CPU', 'VICTORY_PRELOAD_CPU', 'XIAOHU_NATIVE_PRELOAD_JOBS'; $was4 = @{}; foreach ($n in $names) { $was4[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
-    try {
-        $few = Get-GentleThreads; $gm = @{ XIAOHU_DATA_DIR = "$root\gentle" }; $go = { param($m, $d = $down) Get-GentleBuild $lg $m $repo $d }
-        $got = @((& $go $gm), (& $go $gm $up), (& $go @{ XIAOHU_DATA_DIR = "$root\gentle"; XIAOHU_PRELOAD_THREADS = '6' }))
-        $env:VICTORY_PIPELINE_WORKERS = '12'; $got += (& $go $gm); $env:XIAOHU_WORKERS_BY_LAUNCHER = '1'; $got += (& $go $gm)
-        Put "$root\gentle\7952987A\settings.ini" "[xiaohu]`r`npreload_threads = default`r`n"; $got += (& $go $gm); Put "$root\gentle\7952987A\settings.ini" "[xiaohu]`r`npreload_threads = 8`r`n"; $got += (& $go $gm)
-        Test-That (($got -join ',') -ceq "$few,0,0,0,$few,$few,0" -and ((2, 8, 12, 16, 64 | ForEach-Object { Get-GentleThreads $_ }) -join ',') -ceq '2,2,3,4,4') "a gentle build has 2 to 4 threads, and a number the player named stays ($($got -join ','))"
-        $w = Enter-GentleBuild 3; $in = "$env:XIAOHU_PIPELINE_WORKERS/$env:VICTORY_PIPELINE_WORKERS/$env:XIAOHU_WORKERS_BY_LAUNCHER"; Exit-GentleBuild $w
-        Test-That ($in -ceq '3/12/0' -and -not (Test-Path Env:XIAOHU_PIPELINE_WORKERS) -and $env:XIAOHU_WORKERS_BY_LAUNCHER -ceq '1' -and $env:VICTORY_PIPELINE_WORKERS -ceq '12') "it counts for the build alone: before the game starts all is as it was ($in)"
-        $np = @{ Title = "$root\gentle\native"; ClassicIni = '' }; $t0 = 'running 2026-12-29T01:00:00Z'; $ng = { param($mark, $m = @{}, $d = $down) Get-NativeGentleThreads $mark $m $np $d }
-        $got = @((& $ng ''), (& $ng $t0), (& $ng $t0 @{} $up), (& $ng 'gentle 2026-12-29T01:00:00Z' @{} $up), (& $ng $t0 @{ XIAOHU_NATIVE_PRELOAD_JOBS = '6' }), (& $ng 'running x'))
-        Put "$($np.Title)\settings.ini" "preload_workers = 6`r`n"; $got += (& $ng $t0)
-        Test-That (($got -join ',') -ceq "0,$few,0,$few,0,0,0") "the same for Native's setup, by its mark ($($got -join ','))"
-    } finally { Exit-GentleBuild $was4 }
-    Test-That (-not (Test-PcWentDown (Get-Date).AddMinutes(-1))) 'Windows'' own log can be asked, and this PC has not gone down in the last minute'
-    $q = Get-PrebuildOptionTexts @{ Minutes = 11 } @{ Minutes = 3 }
-    Test-That ($q.AllDesc -match '\b11\b' -and $q.CommonDesc -match '\b3\b' -and $q.AllTitle -and $q.CommonTitle -and $q.AllTitle -cne $q.CommonTitle) "the question before playing has its minutes ($($q.CommonTitle): $($q.CommonDesc))"
-
     # ---- The game's files ----
     $gd = Join-Path $root 'game files'
     Put "$gd\game_scarlett_master.exe" ('x' * 1048580); Put "$gd\levels.rpf"
@@ -680,35 +707,14 @@ public static class XiaohuCloudTest {
         'if ($has[3]) { $has[3] }' + "`n" +
         'switch ($has[1]) { "ours" { "nxiaohu.exe: in no profile, shader heap $heap" } "chance" { "nxiaohu.exe: profile `"X4`", matched application `"x*metrolog.exe`", shader heap $heap" } "other" { "nxiaohu.exe: profile `"Some Game`", matched application `"nxiaohu.exe`", shader heap $heap" } }')
     $tool = {
-        param([string[]]$state, [int]$rc = 0, [bool]$allow = $false, [bool]$yes = $false)
+        param([string[]]$state, [int]$rc = 0)
         [IO.File]::WriteAllLines((Join-Path $root 'fake\state.txt'), $state); [IO.File]::Delete((Join-Path $root 'fake\asked.txt'))
-        $r = & { param($victory, $MB, $rc, $AllowExistingProfile, $yes) function Confirm-OtherEntry($Rows) { $yes }; . ([scriptblock]::Create($step)); Set-NativeHeap $rc } $fake 2048 $rc $allow $yes 6>$null
+        $r = & { param($victory, $MB, $rc) . ([scriptblock]::Create($step)); Set-NativeHeap $rc } $fake 2048 $rc 6>$null
         "$r/$([IO.File]::ReadAllLines((Join-Path $root 'fake\state.txt'))[0])/$(@([IO.File]::ReadAllLines((Join-Path $root 'fake\asked.txt')) | Where-Object { $_ -match '--mb' }).Count)"
     }
     $said = @((& $tool @('0', 'ours', '', '')), (& $tool @('0', 'chance', '', '')), (& $tool @('2048', 'chance', '', '')), (& $tool @('0', 'other', '', '')), (& $tool @('0', 'ours', 'deaf', '')), (& $tool @('0', 'ours', '', '') 3), (& $tool @('0', 'nobody', '', ''))) -join ' '
     Test-That ($said -ceq 'True/2048/1 False/0/0 True/2048/0 False/0/0 False/0/1 False/0/0 False/0/0') "an entry that is not ours is never changed, and it is set only where the driver says so afterwards ($said)"
-    $said = @((& $tool @('0', 'other', '', '') 0 $true), (& $tool @('0', 'other', '', '') 0 $false $true), (& $tool @('0', 'other', '', '') 3 $false $true)) -join ' '
-    Test-That ($said -ceq 'True/2048/1 True/2048/1 False/0/0') "another program's entry is changed with -AllowExistingProfile or after a Yes ($said)"
-    # Why it did not come off, in a sentence, and no second question in the same version.
-    $row = 'nxiaohu.exe: in no profile, shader heap not set (the driver''s 512 MiB), dxcache dir not set'
-    $o1 = ConvertFrom-NativeHeap "victory.exe: profile `"The Culling`", matched application `"victory.exe`" (lookup `"C:\x\victory.exe`"), shader heap not set`n$row"
-    $o2 = ConvertFrom-NativeHeap "victory.exe: profile `"Some Game`", matched application `"victory.exe`" (lookup `"C:\x\victory.exe`"), shader heap not set`n$row"
-    $o3 = ConvertFrom-NativeHeap "victory.exe: profile `"The Culling`", matched application `"vic*.exe`" (lookup `"C:\x\victory.exe`"), shader heap not set`n$row"
-    Test-That ($o1.Other -ceq '' -and $o2.Other -ceq 'Some Game' -and $o3.Other -ceq 'The Culling' -and $o1.Low -and $o1.Ours -and $o2.Ours) "NVIDIA's own entry for our name is told from another program's ($($o1.Other)|$($o2.Other)|$($o3.Other))"
-    $o4 = ConvertFrom-NativeHeap "victory.exe: profile `"The Culling`", matched application `"victory.exe`" (lookup `"C:\x\victory.exe`"), shader heap not set`nxiaohu.exe: profile `"Some Game`", matched application `"xiaohu.exe`" (lookup `"xiaohu.exe`"), shader heap not set`n$row"
-    $o5 = ConvertFrom-NativeHeap "custom.exe: profile `"Some Game`", matched application `"custom.exe`" (lookup `"custom.exe`"), shader heap not set`n$row"
-    $o6 = ConvertFrom-NativeHeap 'nxiaohu.exe: profile "Xiaohu (shader heap)", matched application "nxiaohu.exe" (lookup "nxiaohu.exe"), shader heap 1023.5 MiB (0x3FF80000)'
-    Test-That ($o4.Other -ceq 'Some Game' -and $o5.Other -ceq 'Some Game' -and $o6.Checked -and $o6.HeapMB -eq 1023 -and $o6.Low -and -not (Test-NativeHeapAsk $o4) -and -not (Test-NativeHeapAsk $o2) -and (Test-NativeHeapAsk $o1)) 'where another program''s entry stands in the way of the tool nobody is asked for a permission that leads to nothing'
-    $no = @{ Code = 1; Output = 'ERROR: Administrator elevation was canceled or failed: x' }; $four = @{ Code = 4; Output = '' }
-    $w1 = Get-NativeHeapWhy $no $o1 'en'; $w2 = Get-NativeHeapWhy $null $o2 'en'; $w3 = Get-NativeHeapWhy $four $o1 'en'; $w4 = Get-NativeHeapWhy $null $null 'en'; $w5 = Get-NativeHeapWhy @{ Code = $null } $null 'en'
-    Test-That ($w1.Contains($NativeEnglish.heap_why_no) -and $w2.Contains('"Some Game"') -and $w3.Contains('code 4') -and $w4.Contains('code -1') -and $w5.Contains('code -1') -and $w1.StartsWith($NativeEnglish.heap_failed) -and $w1.EndsWith($NativeEnglish.heap_later)) "why it could not be set is said ($w2)"
-    $full = ConvertFrom-NativeHeap 'nxiaohu.exe: profile "Xiaohu (shader heap)", matched application "nxiaohu.exe", shader heap 2048 MiB'
-    $kept = @((Get-NativeHeapKept '' $o1 $four '4.0.3'), (Get-NativeHeapKept '' $o1 $no '4.0.3'), (Get-NativeHeapKept '' $o2 @{ Code = 3 } '4.0.3'), (Get-NativeHeapKept 'failed 4.0.3' $full), (Get-NativeHeapKept 'no 4.0.3' $full), (Get-NativeHeapKept 'failed 4.0.3' $o1), (Get-NativeHeapKept '' $full $four '4.0.3')) -join '|'
-    Test-That ($kept -ceq 'failed 4.0.3|||' + '|no 4.0.3|failed 4.0.3|') "a failed try is kept until the room is there; a No to Windows and an entry in the way are no failed try ($kept)"
-    $names = [Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'fix-nvidia-shader-heap.ps1'), [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-HeapNames' }, $true).Extent.Text
-    . ([scriptblock]::Create($names))
-    $said = @(((Get-HeapNames 'C:\a b\victory.exe' $true) -join ','), ((Get-HeapNames 'C:\a\Custom.exe' $true) -join ','), ((Get-HeapNames 'C:\a\xiaohu.exe' $false) -join ',')) -join ' '
-    Test-That ($said -ceq 'victory.exe,xiaohu.exe,nxiaohu.exe victory.exe,xiaohu.exe,Custom.exe,nxiaohu.exe victory.exe,xiaohu.exe') "the driver is asked for every name the call writes for, a renamed program's too ($said)"
+    Test-That ($step -notmatch 'allow-existing') 'the tool has no way to change another program''s entry for this one'
     $hint = { param($why) [bool](Get-NativeScannerHint $why $repo 'en') }
     Test-That ((& $hint 'writing: Access is denied. (os error 5)') -and (& $hint 'starting C:\a b\native\nxiaohu.exe: The system cannot find the file specified. (os error 2)') -and (& $hint 'starting C:\a b\native\xiaohu-native.exe: not found (os error 2)') -and (& $hint 'native         the game is running already') -and -not (& $hint 'reading C:\x.rpf: not found (os error 2)') -and -not (& $hint 'the disk is full (os error 112)') -and -not (& $hint 'os error 53')) 'a file a virus scanner took is said in words, other faults are not laid on it'
 
@@ -723,10 +729,10 @@ public static class XiaohuCloudTest {
     } finally { foreach ($p in $made) { Stop-NativeTree $p; [void]$p.WaitForExit(5000); $p.Dispose() }; [Environment]::SetEnvironmentVariable('XIAOHU_NATIVE_TEST', $was3) }
     [IO.File]::Delete("$($dirs[0])\nxiaohu.exe"); [IO.File]::Delete("$($dirs[0])\xiaohu-native.exe")
 
-    $free = ConvertFrom-NativeHeap "victory.exe: profile `"Xiaohu (shader heap)`", shader heap 2048 MiB`nnxiaohu.exe: in no profile, shader heap not set (the driver's 512 MiB), dxcache dir not set (driver default); lookup `"nxiaohu.exe`""
-    Test-That ((Test-NativeHeapAsk $free) -and (Test-NativeHeapAsk $free 'yes') -and (Test-NativeHeapAsk $free 'no' '4.0.1') -and (Test-NativeHeapAsk $free 'no 4.0.1' '4.0.2') -and -not (Test-NativeHeapAsk $free 'no 4.0.1' '4.0.1') -and -not (Test-NativeHeapAsk $free 'no') -and -not (Test-NativeHeapAsk $free 'failed 4.0.2' '4.0.2') -and (Test-NativeHeapAsk $free 'failed 4.0.2' '4.0.3') -and -not (Test-NativeHeapAsk $h1) -and -not (Test-NativeHeapAsk $h3) -and -not (Test-NativeHeapAsk $h4) -and -not (Test-NativeHeapAsk $null)) 'with the driver''s own 512 MB the player is asked before the start, and a No is kept until the next version'
+    $free = ConvertFrom-NativeHeap "victory.exe: profile `"Xiaohu`", shader heap 2048 MiB`nnxiaohu.exe: in no profile, shader heap not set (the driver's 512 MiB), dxcache dir not set (driver default); lookup `"nxiaohu.exe`""
+    Test-That ((Test-NativeHeapAsk $free) -and (Test-NativeHeapAsk $free 'yes') -and -not (Test-NativeHeapAsk $free 'no') -and -not (Test-NativeHeapAsk $h1) -and -not (Test-NativeHeapAsk $h3) -and -not (Test-NativeHeapAsk $h4) -and -not (Test-NativeHeapAsk $null)) 'with the driver''s own 512 MB the player is asked before the start, and a No is kept'
     Test-That ((Get-NativeScannerHint 'starting C:\a\nxiaohu.exe: blocked (os error 4551)' $repo 'en') -ceq $NativeEnglish.ask_smartapp) 'what Smart App Control stops is said by its name'
-    Test-That ((& $hint 'starting the program that makes the pipelines: The system cannot find the file specified. (os error 2)') -and (& $hint 'failed: starting nxiaohu.exe, which makes the pipelines: The system cannot find the file specified. (os error 2)') -and -not (& $hint 'reading the list of pipelines: not found (os error 2)')) 'the game''s program gone before the pipelines: a scanner, in words'
+    Test-That ((& $hint 'starting the program that makes the pipelines: The system cannot find the file specified. (os error 2)') -and -not (& $hint 'reading the list of pipelines: not found (os error 2)')) 'the game''s program gone before the pipelines: a scanner, in words'
     $NativeLanguage = 'en'; $sac = Get-NativeBlockedText (New-Object ComponentModel.Win32Exception(4551)); $gone = Get-NativeBlockedText (New-Object ComponentModel.Win32Exception(2)); $NativeLanguage = ''
     Test-That ($sac -ceq $NativeEnglish.ask_smartapp -and $gone.StartsWith($NativeEnglish.folder_unsure)) 'Smart App Control does not hide behind the folders'
 
@@ -782,31 +788,6 @@ public static class XiaohuCloudTest {
     [IO.File]::SetLastWriteTime($log, (Get-Date).AddHours(-1)); $b5 = Test-NativeStartBad (& $mark -5) $place
     Test-That ($b1.Bad -and $b1.Why -and -not $b2.Bad -and $b3.Bad -and -not $b4.Bad -and $b5.Bad) 'the next launcher knows of a start that froze the PC, and not of one that ran'
     Test-That (@(Get-NativeReportLines @{} $repo)[0] -like 'Engine:*Classic is chosen*' -and @(Get-NativeReportLines @{} $repo -Now (Get-Date).AddDays(20)).Count -eq 0) 'Classic is chosen and it ran lately: it is in the report, later not'
-    $form = "WARN xiaohu_native_pc::render::nvidia: PC renderer: FORM NOT TAKEN: the driver does not take mesh 00000000000000a{0} with pixel 00000000000000b0 in the form for NVIDIA's cards, so the usual one runs: the card refuses it`r`n"
-    $early = "WARN xiaohu_native_pc::render::nvidia: PC renderer: THE PACK LACKS PROGRAMS for XIAOHU_NATIVE_LEAVES, XIAOHU_NATIVE_WIDE_LOADS: those switches do nothing until it is made anew (delete render.pack)`r`n" +
-        "WARN xiaohu_native_pc::render::broken: PC renderer: not compiled: 0123456789abcdef0123456789abcdef compute 00000000000000c0, in the form for NVIDIA's cards: the usual one runs`r`n" +
-        "WARN xiaohu_native_pc::render::broken: PC renderer: not compiled: 1123456789abcdef0123456789abcdef mesh 00000000000000d0`r`n"
-    $says = { @(Get-NativeReportLines @{} $repo | Where-Object { $_ -cmatch 'FORM NOT TAKEN by|^Native: +(?:THE PACK LACKS|not compiled)' }) }
-    Put $log ($early + ($form -f 1) + ($form -f 1) + ("WARN another`r`n" * 20))
-    $f1 = @(& $says)
-    Test-That ($f1.Count -eq 4 -and $f1[3] -like '*by this driver: 1, mesh 00000000000000d0' -and $f1[0] -like '*runs: compute 00000000000000c0' -and $f1[1] -like '*runs: mesh 00000000000000a1 with pixel 00000000000000b0' -and $f1[2] -like '*LACKS PROGRAMS for XIAOHU_NATIVE_LEAVES, XIAOHU_NATIVE_WIDE_LOADS') "programs the driver did not take and switches without programs are named, though other warnings came after ($($f1 -join ' | '))"
-    Put $log ($early + ("INFO filler line of a long log`r`n" * 50000) + (1..6 | ForEach-Object { $form -f $_ }))
-    $f2 = @(& $says)
-    Test-That ($f2.Count -eq 7 -and $f2[0] -like '*compute 00000000000000c0' -and $f2[4] -like '*: 7 in all' -and $f2[5] -like '*LACKS PROGRAMS*') "in a long log too, four of them and how many there are ($($f2 -join ' | '))"
-    Put $log "INFO fine`r`n"
-    Test-That (@(& $says).Count -eq 0) 'nothing of it where all of them were taken'
-    # seeded-from.txt: header above > 4 KB of checksums is still read; missing date/count leaves the line out.
-    $seedFile = Join-Path $place.Title 'seeded-from.txt'
-    $bigSums = (1..120 | ForEach-Object { ('0' * 64) + "  saves\0009000000000001\slot_$_\v1\blob" }) -join "`r`n"
-    Put $seedFile ("# header`r`ncopied=2026-12-28T12:00:00Z`r`nfrom=classic`r`nsaves=3`r`nleft_out=1`r`n" + $bigSums + "`r`n")
-    Test-That ((@(Get-NativeReportLines @{} $repo) -contains 'Native:    3 saves copied at 2026-12-28T12:00:00Z, 1 left out')) 'a long seeded-from.txt still has its header read'
-    Put $seedFile "# no fields yet`r`nfrom=classic`r`n"
-    Test-That (-not (@(Get-NativeReportLines @{} $repo) -like '*saves copied*')) 'seeded-from.txt without count or date leaves the line out'
-    Put $seedFile "saves=2`r`n"
-    Test-That ((Format-NativeSeedLine $seedFile) -ceq 'Native:    2 saves copied') 'seeded-from.txt with count alone has no empty date or left out'
-    Put $seedFile "copied=2026-12-28T12:00:00Z`r`n"
-    Test-That ((Format-NativeSeedLine $seedFile) -ceq 'Native:    saves copied at 2026-12-28T12:00:00Z') 'seeded-from.txt with date alone has no empty count or left out'
-    [IO.File]::Delete($seedFile)
     if (-not $NoReport) {
         $who = 'Bob Secret'
         Put $log ("INFO card: AMD Radeon RX 6600`r`nINFO opening C:\Users\$who\Documents\x.bin`r`nWARN user $env:USERNAME on $env:COMPUTERNAME`r`nINFO data in $($place.Data)\saves mail bob@example.org`r`nERROR start: the game cannot start: no room for C:\Users\$who\y`r`n")
@@ -825,7 +806,9 @@ public static class XiaohuCloudTest {
 
     # ---- Words ----
     $used = @([regex]::Matches($text + [IO.File]::ReadAllText((Join-Path $scripts 'launcher-gui.ps1')), "Get-NativeText '([a-z_]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
-    Test-That (@($used | Where-Object { -not $NativeEnglish.ContainsKey($_) }).Count -eq 0) "every word asked for is there ($(@($used | Where-Object { -not $NativeEnglish.ContainsKey($_) }) -join ', '))"
+    $lacks = @($used | Where-Object { -not $NativeEnglish.ContainsKey($_) -and -not $NativeTestEnglish.ContainsKey($_) })
+    Test-That ($lacks.Count -eq 0) "every word asked for is there ($($lacks -join ', '))"
+    Test-That (@($NativeTestEnglish.Keys | Where-Object { $NativeEnglish.ContainsKey($_) }).Count -eq 0 -and (Get-NativeText 'try_card' @('X') 'de') -ceq 'It draws with the X.') 'the words of the Radeon test are English in every language'
     foreach ($f in [IO.Directory]::GetFiles("$tree\locales", '*.json')) {
         $m = ([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json).messages
         $bad = @($NativeEnglish.Keys | Where-Object {

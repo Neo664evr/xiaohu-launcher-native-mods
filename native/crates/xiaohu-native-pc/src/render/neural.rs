@@ -353,6 +353,9 @@ struct Feature {
 
 impl Drop for Feature {
     fn drop(&mut self) {
+        if super::crash::is_gone() {
+            return;
+        }
         let _one = held(&ONE);
         // SAFETY: made by the library for us; every list that used it has run.
         unsafe {
@@ -364,6 +367,7 @@ impl Drop for Feature {
 
 impl Feature {
     fn new(ngx: Ngx, list: &ID3D12GraphicsCommandList7, [width, height]: [u32; 2]) -> Result<Feature, String> {
+        super::crash::here()?;
         let _one = held(&ONE);
         let mut params = std::ptr::null_mut();
         // SAFETY: a place for the answer.
@@ -400,6 +404,7 @@ impl Feature {
     /// # Safety
     /// An open list; `color` and the frame's copies are at home, `out` lies [`Lie::Written`], and all live until it has run, as does this.
     unsafe fn evaluate(&self, list: &ID3D12GraphicsCommandList7, color: &ID3D12Resource, out: &ID3D12Resource, size: [u32; 2], inputs: &Inputs, reset: bool) -> Result<(), String> {
+        super::crash::here()?;
         let _one = held(&ONE);
         let map = Map(self.params as *mut c_void);
         let said = &inputs.said;

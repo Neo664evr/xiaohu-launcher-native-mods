@@ -8,13 +8,6 @@ Without Expert, tabs are joined: Picture (with Screen effects, Lighting, Shadows
 
 Rows in this list by state (QUICK counts twice): nat-ext 2, nat-f3 16, nat-hud 5, nat-keys 15, nat-menu 45, nat-nr 9, nothing to do 4, nobody 95, works 145.
 
-**Does it fit the card?** (`panels/f1/fits.rs`) Beside console, presets, resolution, aspect ratio, supersampling, HDR, upscaler and its mode, render scale,
-frame generation, ray tracing, Ray Reconstruction, texture detail, sharper textures and the texture distances an orange line says when a choice needs more of
-the card's memory than the game can have, or nearly so: also for a preset that still waits for Enter and for a value the open list is at. On a 6 GB card where
-even the lightest setup reckons above the budget, it warns only where a choice makes memory use worse than now. It warns and changes nothing. The need is
-reckoned, by a sum fitted to the logs of three set-ups on an RTX 4070 and an RTX 5080 (within 6 % of the highest each of them needed); it leaves out the
-textures that only stay while there is room, which fill every card in time. What Ray Reconstruction, HDR, sharper textures and the texture distances take by themselves is a guess: no run had them alone.
-
 ## Quick
 
 The rows players change most (each is in its own tab too), then the pinned rows (Favourites) and the rows changed this session (Recent). Button: Auto Optimize.
@@ -379,7 +372,6 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | KEEP SCREEN ON | menu `keep_awake` | works |
-| FRAME RATE IN THE BACKGROUND | menu `background_fps` | works, at once: at most so many frames a second while another window is in front, not while a world loads or in a cutscene; off by itself (`render/frames.rs`) |
 | IDLE POWER SAVER | menu `pause_idle` | works: fewer frames, nothing of the card's is touched |
 | RENDER THREAD PRIORITY BOOST | menu `record_side` | works |
 | One chiplet for the game | menu `cores` | works (`rows::set`, at once): `XIAOHU_NATIVE_CORES`, `system/cores.rs`; dim on a processor that is not made of two pieces of six cores or more |
@@ -565,7 +557,6 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Benchmark and settings advisor |  | opens the advisor (T, Settings advisor), which the search does not reach otherwise |
 | Menu background transparency | menu `see` | nat-menu |
 | Interface text size | menu `text` | nat-menu |
-| Extra menu key | menu `menu_key` | works, at once: Insert, Home, End or F11 opens the menu beside F1 and F10, and the game no longer hears it |
 | Menu layout | menu `menu_layout` | nat-menu |
 | Graphs | menu `menu_graphs` | nat-menu |
 

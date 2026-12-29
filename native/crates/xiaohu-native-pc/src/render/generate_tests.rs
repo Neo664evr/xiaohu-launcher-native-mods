@@ -101,81 +101,28 @@ fn what_is_asked_for_is_what_the_card_offers_at_the_most() {
     assert_eq!(allowed(1, Generator::Dlss, 1, &neither), none("DLSS: an old card"));
     assert_eq!(allowed(1, Generator::Fsr, 2, &neither), none("FSR: no library"));
     assert_eq!(allowed(1, Generator::Dlss, 0, &neither), none("DLSS: an old card; FSR: no library"));
-    let nobody = [none("an old card"), none("no library"), none("no files"), none("no memory")];
-    assert_eq!(allowed(1, Generator::Mvfg, 0, &nobody), none("MVFG: no memory"));
 }
 
 #[test]
 fn whoever_can_does_it_unless_one_is_named() {
+    let who = |number| [[true, true], [true, false], [false, true], [false, false]].map(|can| chosen(number, can));
     use Generator::{Dlss, Fsr, Mvfg, Xess};
-    let can = |dlss, fsr| Can { dlss, fsr, xess: Some(1), mvfg: true, amds: false };
-    let four = [(Some(1), Some(1)), (Some(1), None), (None, Some(1)), (None, None)];
-    // As it was: by name alone, and if nobody is named DLSS before AMD's.
-    let who = |number| four.map(|(dlss, fsr)| chosen(2, number, can(dlss, fsr), false));
     assert_eq!(who(0), [Dlss, Dlss, Fsr, Dlss]);
     assert_eq!((who(1), who(2), who(3), who(5)), ([Dlss; 4], [Fsr; 4], [Mvfg; 4], [Xess; 4]));
-    // 2x, then 3x: DLSS where it makes any, also fewer; who has none of it has ours at 3x, and at 2x without AMD's library.
-    let who = |count, number| four.map(|(dlss, fsr)| chosen(count, number, can(dlss, fsr), true));
-    assert_eq!((who(1, 0), who(2, 0)), ([Dlss, Dlss, Fsr, Mvfg], [Dlss, Dlss, Mvfg, Mvfg]));
-    // Whoever is named does it as far as he can; where he makes none it is as if nobody were.
-    assert_eq!((who(1, 1), who(2, 1)), ([Dlss, Dlss, Fsr, Mvfg], [Dlss, Dlss, Mvfg, Mvfg]));
-    assert_eq!((who(1, 2), who(2, 2)), ([Fsr, Dlss, Fsr, Mvfg], [Fsr, Dlss, Fsr, Mvfg]));
-    assert_eq!((who(3, 3), who(1, 5)), ([Mvfg; 4], [Xess; 4]));
-    // A Radeon keeps to AMD's as an RTX 40 to DLSS, and has ours without its library.
-    let radeon = |fsr| [1, 2, 3].map(|count| chosen(count, 0, Can { amds: true, ..can(None, fsr) }, true));
-    assert_eq!((radeon(Some(1)), radeon(None)), ([Fsr; 3], [Mvfg; 3]));
-    // Ours was given up: whoever else can goes on, by name or not.
-    let over = |number| four.map(|(dlss, fsr)| chosen(2, number, Can { mvfg: false, ..can(dlss, fsr) }, true));
-    assert_eq!((over(0), over(3)), ([Dlss, Dlss, Fsr, Mvfg], [Dlss, Dlss, Fsr, Mvfg]));
-}
-
-/// Before any library has said anything, whoever is named is waited for, and if nobody is, DLSS: Streamline is loaded by that, or not. (Of the answers
-/// themselves nothing counts then. In the process of the tests some may have been given.)
-#[test]
-fn before_anybody_is_asked_the_one_that_is_named_may_be_there() {
-    if OFFERED.iter().any(|o| o.get().is_some()) || GAVE_UP[0].get().is_some() || super::super::streamline::has_reflex() {
-        return;
-    }
-    let can = Can::of(&std::array::from_fn(|_| Err("nobody was asked".into())));
-    assert_eq!([0, 1, 2, 5].map(|number| chosen(1, number, can, true)), [Generator::Dlss, Generator::Dlss, Generator::Fsr, Generator::Xess]);
-}
-
-#[test]
-fn the_menu_says_why_another_makes_them() {
-    let none = |why: &str| Err::<u32, _>(why.to_owned());
-    let why = |count, number, answers: [Result<u32, String>; 4], amds| {
-        let [dlss, fsr, xess, mvfg] = answers.each_ref().map(|a| a.as_ref().ok().copied());
-        let can = Can { dlss, fsr, xess, mvfg: mvfg.is_some(), amds };
-        let who = chosen(count, number, can, true);
-        (who, because(count, number, who, can, &answers))
-    };
-    let old = || [none("it needs an RTX 40 or 50"), none("no library"), none("no files"), Ok(MOST)];
-    let newer = || [Ok(1), none("no library"), none("no files"), Ok(MOST)];
-    let radeon = |fsr| [none("no such card"), fsr, none("no files"), Ok(MOST)];
-    for number in [0, 1] {
-        assert_eq!(why(2, number, old(), false), (Generator::Mvfg, Some("DLSS: it needs an RTX 40 or 50".into())));
-    }
-    assert_eq!(why(1, 0, radeon(none("no library")), true), (Generator::Mvfg, Some("FSR: no library".into())));
-    assert_eq!(why(1, 2, newer(), false), (Generator::Dlss, Some("FSR: no library".into())));
-    let over = [Ok(1), none("no library"), none("no files"), none("no memory")];
-    assert_eq!(why(2, 3, over, false), (Generator::Dlss, Some("MVFG: no memory".into())));
-    assert_eq!(why(1, 0, [none("DLSS is not to be had here"), Ok(1), none("no files"), Ok(MOST)], false), (Generator::Fsr, Some("DLSS is not to be had here".into())));
-    // Whoever was meant does it: there is nothing to say.
-    for (count, number, answers, amds) in [(1, 0, newer(), false), (2, 0, newer(), false), (2, 1, newer(), false), (2, 0, radeon(Ok(1)), true), (2, 3, newer(), false), (0, 0, old(), false)] {
-        assert_eq!(why(count, number, answers, amds).1, None, "{count} {number}");
-    }
 }
 
 #[test]
 fn streamline_goes_for_another_that_was_chosen_and_can() {
     let none = || Err::<u32, String>("no library".into());
     let answers = [Ok(1), none(), Ok(1), Ok(MOST)];
-    let can = Can { dlss: Some(1), fsr: None, xess: Some(1), mvfg: true, amds: false };
-    let who = |count, number| another(count, number, can, &answers, true);
-    assert_eq!([0, 1, 2, 3, 5].map(|number| who(1, number)), [None, None, None, Some(Generator::Mvfg), Some(Generator::Xess)]);
-    assert_eq!(who(0, 3), None, "no pictures are asked for");
-    // Also where more are asked for than DLSS makes.
-    assert_eq!([0, 1].map(|number| who(2, number)), [None, None]);
+    assert_eq!([0, 1, 2, 3, 5].map(|number| another(1, number, &answers)), [None, None, None, Some(Generator::Mvfg), Some(Generator::Xess)]);
+    assert_eq!(another(0, 3, &answers), None, "no pictures are asked for");
+}
+
+#[test]
+fn copies_change_places_only_where_pictures_are_made_beside_the_next_frame() {
+    assert_eq!([0, 1, 2, 3].map(|frame| whose_turn(true, frame)), [0, 1, 0, 1]);
+    assert_eq!([0, 1, 2, 3].map(|frame| whose_turn(false, frame)), [0; 4]);
 }
 
 #[test]
@@ -183,8 +130,7 @@ fn the_menu_says_what_is_made_or_why_not() {
     let said = |asked, who, wanted, refused| told(&(asked, who, wanted), refused);
     assert_eq!(said(0, Generator::Fsr, Ok(0), false), "Frame generation is off");
     assert_eq!(said(1, Generator::Fsr, Ok(1), false), "Frame generation: 2x by FSR");
-    assert_eq!(said(3, Generator::Xess, Ok(1), false), "Frame generation: 2x by XeSS, the most it makes here");
-    assert!(said(2, Generator::Fsr, Ok(1), false).ends_with("With MVFG as the frame generator this card makes 3x"));
+    assert_eq!(said(3, Generator::Fsr, Ok(1), false), "Frame generation: 2x by FSR, the most it makes here");
     assert_eq!(
         said(3, Generator::Dlss, Ok(1), false),
         "Frame generation: 2x by DLSS, the most it makes here. With MVFG as the frame generator this card makes 4x"
@@ -272,80 +218,29 @@ fn a_point_is_where_the_other_camera_sees_it() {
     assert!(View::of(&camera_at([f32::NAN; 3], 0.0), [900.0, 0.2], fov, true).is_none());
 }
 
-/// Four frames wait where three may: the oldest is never shown, and that is said once, when it is time.
+/// The processor hands over a frame when the card is through with the one two before it, every 27 ms, and the pictures are there 20 ms behind their frame's
+/// lists, as beside a frame that fills the card: each picture is seen all the same.
 #[test]
-fn what_is_left_out_is_counted() {
+fn pictures_that_are_made_beside_the_next_frame_and_late_are_all_shown() {
     let start = Instant::now();
-    let mut pace = Pace::<u64>::default();
-    assert_eq!(pace.left_out(start), None);
-    (1..=4).for_each(|n| pace.plan(n, 1, n));
-    assert_eq!(pace.left_out(start + Duration::from_secs(9)), None);
-    assert_eq!(pace.left_out(start + Duration::from_secs(10)), Some([1, 0]));
-    assert_eq!(pace.left_out(start + Duration::from_secs(20)), None);
-}
-
-#[test]
-fn a_cut_is_a_jump_no_camera_makes_in_a_frame() {
-    let at = |x: f32, turned: f32, degrees: f32| {
-        let camera = Camera { degrees, ..camera_at([x, 0.0, 0.0], turned.to_radians()) };
-        View::of(&camera, [900.0, 0.2], degrees.to_radians(), true).unwrap()
-    };
-    let here = at(0.0, 0.0, 50.0);
-    assert!(cut_between(&here, &here).is_none() && cut_between(&here, &at(5.0, 20.0, 45.0)).is_none(), "a fast car in a turn");
-    assert!(cut_between(&here, &at(40.0, 0.0, 50.0)).is_some() && cut_between(&here, &at(0.0, 0.0, 25.0)).is_some(), "another place, and a scope");
-    let (_, degrees) = cut_between(&here, &at(0.0, 90.0, 50.0)).unwrap();
-    assert!((degrees - 90.0).abs() < 0.1, "{degrees}");
-}
-
-#[test]
-fn a_gap_is_one_beside_what_is_usual() {
-    let ms = Duration::from_millis;
-    for (usual, limit) in [(16, 100), (33, 100), (50, 150)] {
-        let (mut cadence, mut now) = (Cadence::default(), Instant::now());
-        assert!(!cadence.gap(now, false), "nothing came before it");
-        for _ in 0..60 {
-            now += ms(usual);
-            assert!(!cadence.gap(now, false));
+    let shown = |beside: bool| {
+        let mut pace = Pace::<u64>::default();
+        pace.made_beside(beside);
+        let mut shown = 0;
+        for tenth in 0..27 * 10 * 40u64 {
+            let now = start + Duration::from_micros(tenth * 100);
+            if tenth.is_multiple_of(270) {
+                pace.plan(tenth / 270, 1, tenth / 270 + 1);
+            }
+            // (Frame n is handed over at 27 n, its lists are done at 27 (n + 2), its pictures 20 later.)
+            let done = tenth.checked_sub(27 * 20 + 200).map_or(0, |since| since / 270 + 1);
+            while let Next::Show(..) = pace.next(done, now) {
+                shown += 1;
+            }
         }
-        for _ in 0..2 {
-            now += ms(limit + 1);
-            assert!(cadence.gap(now, false), "{usual} ms");
-        }
-        assert!(!cadence.gap(now + ms(limit), false));
-    }
-    // A game that has become that slow has no gaps any more after the third; one of a second is always one.
-    let (mut cadence, mut now) = (Cadence::default(), Instant::now());
-    let mut gap = |took| {
-        now += ms(took);
-        cadence.gap(now, false)
+        shown
     };
-    assert_eq!([0, 16, 16, 200, 210, 220, 210, 1000, 1000, 1000, 200].map(&mut gap), [false, false, false, true, true, false, false, true, true, true, false]);
-}
-
-#[test]
-fn frames_with_nothing_made_before_them_are_counted_by_their_reason() {
-    let (mut resets, start) = (Resets::default(), Instant::now());
-    let ms = |n| start + Duration::from_millis(n);
-    let (here, there) = (view_at(0.0), view_at(99.0));
-    assert_eq!(resets.line(start, true), None);
-    assert!(!resets.one(ms(0), false, None, &here) && !resets.one(ms(20), true, Some(&here), &there));
-    assert!(!resets.one(ms(40), false, Some(&there), &there), "a frame like any");
-    assert!(resets.one(ms(60), false, Some(&there), &here), "a cut");
-    assert!(!resets.one(ms(80), false, Some(&here), &here) && resets.one(ms(280), false, Some(&here), &here), "a gap");
-    let line = resets.line(ms(10_000), true).unwrap();
-    assert!(line.contains("1 where the game says so, 1 behind one") && line.ends_with("1 cuts it did not name and 1 gaps"), "{line}");
-    assert_eq!(resets.line(ms(20_000), true), None, "there were none");
-}
-
-/// Of 6x on a screen of 144 Hz: as many as it shows, and no to and fro where a frame takes about so long.
-#[test]
-fn no_more_are_made_than_the_screen_shows() {
-    let mut fits = Fits::default();
-    let mut at = |asked: u32, fps: f64, hertz: f64| fits.one(asked, Duration::from_secs_f64(1.0 / fps), hertz);
-    // 144 Hz: 60 frames have 2.4 refreshes each, 48 three, 30 almost five, 20 seven.
-    assert_eq!([at(5, 60.0, 144.0), at(5, 48.0, 144.0), at(5, 50.0, 144.0), at(5, 60.0, 144.0)], [1, 2, 2, 1]);
-    assert_eq!([at(5, 30.0, 144.0), at(5, 20.0, 144.0), at(3, 20.0, 144.0)], [3, 5, 3]);
-    // One at the least, and as many as are asked for where nobody knows the screen or how long a frame takes.
-    assert_eq!([at(5, 100.0, 60.0), at(2, 60.0, 0.0)], [1, 2]);
-    assert_eq!(Fits::default().one(3, Duration::ZERO, 144.0), 3);
+    let (plain, beside) = (shown(false), shown(true));
+    assert!(beside >= 72, "{beside} of 80");
+    assert!(plain < 50, "{plain}: with room for three this was the fault");
 }

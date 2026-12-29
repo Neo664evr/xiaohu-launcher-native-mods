@@ -1577,7 +1577,9 @@ impl Shader {
             inputs: &self.inputs,
             outputs: &self.outputs,
             prims: &self.prims,
-            mesh: self.mesh.map(|m| (m, self.lds_dwords * 4)),
+            // (What the module declares. Memory the program has and never touches is not in there, and the validator refuses a container that says otherwise. All of
+            // the title's mesh programs that have some use it.)
+            mesh: self.mesh.map(|m| (m, if self.lds.is_some() { self.lds_dwords * 4 } else { 0 })),
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
             threads: self.host_threads().unwrap_or_default(),

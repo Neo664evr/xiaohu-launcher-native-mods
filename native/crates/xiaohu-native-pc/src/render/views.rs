@@ -22,7 +22,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -124,22 +124,16 @@ impl Mapped {
             Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT.into(),
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
         };
-        let placed = if cvv::by_windows(device) { None } else { Some(cvv::heap(device, &heap)?) };
         // SAFETY: a plain creation, mapped for good.
         unsafe {
-            match &placed {
-                None => device.CreateCommittedResource(&heap.Properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut r),
+            if cvv::by_windows(device) {
+                device.CreateCommittedResource(&heap.Properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut r)
+            } else {
                 // (The buffer keeps its heap.)
-                Some(heap) => device.CreatePlacedResource(heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut r),
+                device.CreatePlacedResource(&cvv::heap(device, &heap)?, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut r)
             }
             .map_err(err("a mapped buffer"))?;
             let resource = r.ok_or("no buffer")?;
-            // (Every draw reads these, and they are small: they are not to lie outside when the card is full.)
-            if let Some(heap) = &placed {
-                super::card::stays(device, heap, false);
-            } else {
-                super::card::stays(device, &resource, false);
-            }
             let mut cpu = std::ptr::null_mut();
             resource.Map(0, None, Some(&mut cpu)).map_err(err("its mapping"))?;
             Ok(Mapped { va: resource.GetGPUVirtualAddress(), cpu: cpu as usize, resource, bytes, short: 0 })
@@ -196,52 +190,31 @@ unsafe impl Sync for Heap {}
 
 /// Blocks of something used round and round, each for some frames.
 pub(crate) struct Blocks {
-    /// So many go round.
     count: u64,
-    /// Behind them the first of some nobody reads, and how many: who gets no block writes there ([`Self::waste`]).
-    waste: (u64, u64),
     next: AtomicU64,
     /// Blocks before this one are free again.
     done: AtomicU64,
     /// How many were taken when each of the last frames ended, and when that was.
     ends: Mutex<VecDeque<(u64, Instant)>>,
-    /// How often somebody got none.
+    /// Blocks handed out though a list may still read them.
     pub(crate) over: AtomicU64,
     pub(crate) most: AtomicU64,
     /// The most that lists had at a time, how often somebody waited for one, and the longest that took (microseconds).
     pub(crate) in_use: AtomicU64,
     pub(crate) waited: AtomicU64,
     pub(crate) longest: AtomicU64,
-    /// A wait was in vain: nobody else waits until some come free. (For draws, for what [`Self::take`] has to get, and at the end of frames.)
-    in_vain: [AtomicBool; 3],
-    /// It was said that somebody's own list held all of them. (For draws, and for what has to get one.)
-    said: [AtomicBool; 2],
+    /// A wait was in vain: nobody else waits until the next frame that counts.
+    in_vain: AtomicBool,
 }
 
-/// So long somebody waits at the most for a block the card still reads. After that there is none: what wanted it is left out. (A block that is taken all the
-/// same shows a list on its way what is another's: wrong pictures, or the card is lost.)
-const FOR_A_BLOCK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 250 });
-/// The same where nothing may be left out: only a card that stands still takes longer.
-const FOR_WHAT_MUST_BE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2_000 });
-/// So many at the most are kept for what may not be left out, and never more than a fourth.
-const KEPT_BACK: u64 = 32;
-/// So many at the most are nobody's: one for each recorder there can be, and more.
-const WASTE: u64 = 32;
-
-/// A number a run may have in the variable `name`, for what comes to an end otherwise only after hours.
-pub(super) fn asked_for(name: &str) -> Option<u64> {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
-}
+/// So long somebody waits at the most for a block the card still reads. After that it is taken all the same: a wrong picture, but no game that stands.
+const FOR_A_BLOCK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 1_000 });
 
 impl Blocks {
-    /// `all`: so many there are. `most`: no more than these go round.
-    pub(crate) fn new(all: u64, most: Option<u64>) -> Blocks {
+    pub(crate) fn new(count: u64) -> Blocks {
         let n = || AtomicU64::new(0);
-        let waste = (all / 8).clamp(1, WASTE);
-        let there = all - waste;
         Blocks {
-            count: most.map_or(there, |most| most.clamp(1, there)),
-            waste: (there, waste),
+            count,
             next: n(),
             done: n(),
             ends: Mutex::new(VecDeque::new()),
@@ -250,14 +223,8 @@ impl Blocks {
             in_use: n(),
             waited: n(),
             longest: n(),
-            in_vain: Default::default(),
-            said: Default::default(),
+            in_vain: AtomicBool::new(false),
         }
-    }
-
-    /// So many are for draws.
-    fn for_draws(&self) -> u64 {
-        self.count - (self.count / 4).min(KEPT_BACK)
     }
 
     /// How many lists have, of how many.
@@ -267,100 +234,37 @@ impl Blocks {
     }
 
     /// The next block. With all of them in lists it waits until the card is through with the oldest; `through`: whether it is with every list that was
-    /// begun before a time. `mine`: since when the one who asks has a list open, which ends no sooner than this returns. `None`: there is none to be had, and
-    /// what it is for has to be left out. `must`: that would do harm for longer than a frame, as what programs of computing write is read by many after them
-    /// (numbers of what is drawn, the exposure, what is kept from frame to frame). It gets the last ones too, and waits longer.
-    pub(crate) fn take(&self, must: bool, mine: Option<Instant>, through: impl Fn(Instant) -> bool) -> Option<u64> {
-        let of = if must { self.count } else { self.for_draws() };
-        loop {
-            let n = self.next.load(Acquire);
-            let in_use = (n + 1).saturating_sub(self.done.load(Relaxed));
-            if in_use <= of {
-                if self.next.compare_exchange_weak(n, n + 1, AcqRel, Relaxed).is_ok() {
-                    self.in_use.fetch_max(in_use, Relaxed);
-                    return Some(n % self.count);
-                }
-            } else if !self.comes_free(n, of, must, mine, &through) {
-                self.over.fetch_add(1, Relaxed);
-                return None;
-            }
+    /// begun before a time.
+    pub(crate) fn take(&self, through: impl Fn(Instant) -> bool) -> u64 {
+        let n = self.next.fetch_add(1, Relaxed);
+        let in_use = (n + 1).saturating_sub(self.done.load(Relaxed));
+        self.in_use.fetch_max(in_use.min(self.count), Relaxed);
+        if in_use > self.count && !self.comes_free(n, through) {
+            self.over.fetch_add(1, Relaxed);
         }
+        n % self.count
     }
 
-    /// Where number `whose` writes what is left out. No list reads there.
-    pub(crate) fn waste(&self, whose: u64) -> u64 {
-        self.waste.0 + whose % self.waste.1
-    }
-
-    /// Behind [`Self::frame`], where nobody has a list open that others wait for: waits until the next frame will have one block more than the last one took. (If
-    /// it needs more than that it waits in the middle, [`Self::comes_free`]. Not for what it may need: heavy scenes would wait for nothing.) The card has to come through with older frames for that, so the game runs less far ahead of it: slower, and nothing is wrong. How long that
-    /// took, `longest` at the most (none: nobody waited). The frame that has just ended is not waited for: its lists may not all be on their way yet. Where
-    /// a wait gave nothing the next frames look only, until something comes free: a list that is on no way yet would hold each of them as long.
-    pub(crate) fn makes_room(&self, longest: Duration, through: impl Fn(Instant) -> bool) -> Option<Duration> {
-        let ends: Vec<_> = self.ends.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-        let (&(taken, _), older) = ends.split_last()?;
-        let last = taken.saturating_sub(older.last().map_or(0, |e| e.0));
-        let of = self.for_draws();
-        let wanted = (last + 1).min(of);
-        let has = || (self.done.load(Relaxed) + of).saturating_sub(self.next.load(Acquire));
-        if has() >= wanted {
-            return None;
-        }
-        let (began, mut waited) = (Instant::now(), false);
-        loop {
-            if let Some(&(taken, _)) = older.iter().rev().find(|(_, when)| through(*when)) {
-                self.is_done(taken);
-            }
-            let took = began.elapsed();
-            let is_all = older.last().is_none_or(|e| self.done.load(Relaxed) >= e.0);
-            if is_all || has() >= wanted || self.in_vain[2].load(Relaxed) {
-                return waited.then_some(took);
-            }
-            if took >= longest {
-                self.in_vain[2].store(true, Relaxed);
-                return Some(took);
-            }
-            std::thread::sleep(Duration::from_micros(100));
-            waited = true;
-        }
-    }
-
-    /// Those before number `taken` are free.
-    fn is_done(&self, taken: u64) {
-        if self.done.fetch_max(taken, Relaxed) < taken {
-            self.in_vain.iter().for_each(|v| v.store(false, Relaxed));
-        }
-    }
-
-    /// Waits until nobody reads the block that number `n` is, with no more than `of` in use. (The end of a frame says so too, but may not come before the one who asks goes on. The
+    /// Waits until nobody reads the block that number `n` is. (The end of a frame says so too, but may not come before the one who asks goes on. The
     /// card is asked itself: what was taken before a frame's end belongs to lists that were begun before it.)
     #[cold]
-    fn comes_free(&self, n: u64, of: u64, must: bool, mine: Option<Instant>, through: &impl Fn(Instant) -> bool) -> bool {
-        let (longest, in_vain) = if must { (FOR_WHAT_MUST_BE, &self.in_vain[1]) } else { (FOR_A_BLOCK, &self.in_vain[0]) };
-        let what = if must { "programs of computing" } else { "draws" };
+    fn comes_free(&self, n: u64, through: impl Fn(Instant) -> bool) -> bool {
+        let free = || n < self.done.load(Relaxed) + self.count;
         let began = Instant::now();
         self.waited.fetch_add(1, Relaxed);
         loop {
             let ends: Vec<_> = self.ends.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
             if let Some(&(taken, _)) = ends.iter().rev().find(|(_, when)| through(*when)) {
-                self.is_done(taken);
+                self.done.fetch_max(taken, Relaxed);
             }
             let took = began.elapsed();
             self.longest.fetch_max(took.as_micros() as u64, Relaxed);
-            if n < self.done.load(Relaxed) + of {
+            if free() {
                 return true;
             }
-            // Nobody waits for a list of his own: the block goes with the first end behind it, and if his list was there before that, it holds the block.
-            let end = ends.iter().find(|(taken, _)| n < taken + of);
-            if mine.is_some_and(|mine| end.is_none_or(|(_, when)| *when >= mine)) {
-                if !self.said[usize::from(must)].swap(true, Relaxed) {
-                    tracing::warn!("PC renderer: all {of} blocks are in lists as old as the one that wants another: {what} are left out");
-                }
-                return false;
-            }
-            if in_vain.load(Relaxed) || took > longest {
-                if !in_vain.swap(true, Relaxed) {
-                    tracing::warn!("PC renderer: all {of} blocks are in lists the card is not through with after {} ms: {what} are left out", took.as_millis());
+            if self.in_vain.load(Relaxed) || took > FOR_A_BLOCK {
+                if !self.in_vain.swap(true, Relaxed) {
+                    tracing::warn!("PC renderer: all {} blocks are in lists the card is not through with after {} ms: the oldest is written over", self.count, took.as_millis());
                 }
                 return false;
             }
@@ -368,30 +272,16 @@ impl Blocks {
         }
     }
 
-    /// How many were taken so far. Asked before the engine's frame is counted on ([`super::ends::Ends::ended`]), for [`Self::frame`].
-    pub(crate) fn taken(&self) -> u64 {
-        self.next.load(Acquire)
-    }
-
-    /// The engine ended a frame, and it is counted on. Recorders let go of what is left of their block with the next list they begin from then on. So no list
-    /// begun after this has one of the first `taken`; one that was begun in between can have a later one, which belongs to the next frame.
-    pub(crate) fn frame(&self, taken: u64, through: impl Fn(Instant) -> bool) {
-        /// Ends that are kept at the most. (There is a list that does not end.)
-        const ENDS: usize = 64;
+    pub(crate) fn frame(&self) {
         let mut ends = self.ends.lock().unwrap_or_else(|e| e.into_inner());
-        self.most.fetch_max(taken.saturating_sub(ends.back().map_or(0, |e| e.0)), Relaxed);
-        ends.push_back((taken, Instant::now()));
-        while ends.len() > RING_FRAMES
-            && let Some(&(taken, when)) = ends.front()
-            && through(when)
-        {
-            self.is_done(taken);
-            ends.pop_front();
+        let next = self.next.load(Relaxed);
+        self.most.fetch_max(next - ends.back().map_or(0, |e| e.0), Relaxed);
+        ends.push_back((next, Instant::now()));
+        if ends.len() > RING_FRAMES {
+            // (Somebody who waited may know of later ones.)
+            self.done.fetch_max(ends.pop_front().map_or(0, |e| e.0), Relaxed);
         }
-        if ends.len() > ENDS {
-            // (Its blocks go with the next one's.)
-            ends.pop_front();
-        }
+        self.in_vain.store(false, Relaxed);
     }
 }
 
@@ -610,8 +500,6 @@ pub(crate) struct Views {
     went: AtomicU64,
     pub(crate) blocks: Blocks,
     copies: Mutex<Copies>,
-    /// Frames count only because a list does not end ([`super::ends::Ends::hangs`]): what it reads must not go.
-    pub(super) hangs: AtomicBool,
     /// Which second addresses slots showed when that was last looked at ([`Views::seconds_go`]).
     named_before: Mutex<Vec<bool>>,
     /// The card's address of their memory, and the short one.
@@ -666,9 +554,8 @@ impl Views {
             old: Mutex::new(VecDeque::new()),
             frame: AtomicU64::new(0),
             went: AtomicU64::new(0),
-            blocks: Blocks::new(u64::from((SLOTS - 1 - RING) / BLOCK), asked_for("XIAOHU_NATIVE_PC_RING_BLOCKS")),
+            blocks: Blocks::new(u64::from((SLOTS - 1 - RING) / BLOCK)),
             copies_at: (copies.va, copies.short),
-            hangs: AtomicBool::new(false),
             named_before: Mutex::default(),
             copies: Mutex::new(Copies {
                 memory: copies,
@@ -942,17 +829,14 @@ impl Views {
     }
 
     fn constants(&self, slot: u32, address: u64, size: u32, says: &Says, last: bool) {
-        let (mut va, mut short, mut its_own) = (0, 0, 0);
+        let (mut va, mut short) = (0, 0);
         let mut desc = D3D12_CONSTANT_BUFFER_VIEW_DESC::default();
         // (The engine empties records of its pools with constants of nothing.)
         if address == 0 || size == 0 {
         } else if address % 16 == 0 && self.space.place_of_any(address).is_some() {
             self.stands(slot, address, u64::from(size), says, last);
             va = self.space.va(address);
-            let own = self.space.short(address, u64::from(size));
-            short = own.map_or(0, short_word);
-            // (Only one that may go to others has to be looked at again.)
-            its_own = own.filter(|&at| SECONDS_BACK.on() && self.space.second_at(at).is_some()).map_or(0, short_word);
+            short = self.space.short(address, u64::from(size)).map_or(0, short_word);
             if short == 0 && self.space.backed(address, u64::from(size)) {
                 match self.copy_constants(slot, address, size) {
                     Some(at) => (va, short) = (self.copies_at.0 + at, short_word(self.copies_at.1 + at)),
@@ -977,10 +861,6 @@ impl Views {
             unsafe { self.device.CreateConstantBufferView(Some(&desc), h.at(slot)) };
         }
         self.says(slot, va, short, 0, 0);
-        // (Once more now that [`Self::named`] finds it: no list has to be open here, so frames can go by between the two, and the address go to others.)
-        if its_own != 0 && self.space.short(address, u64::from(size)).map_or(0, short_word) != its_own {
-            self.constants(slot, address, size, says, last);
-        }
     }
 
     /// Copies constants out of the title's own memory, for as long as `slot` shows them: where the copy lies.
@@ -1179,9 +1059,7 @@ impl Views {
     pub(crate) unsafe fn given_back(&self, place: u32, record: u64) {
         // (Most show buffers, or a file's texture that is gone already.)
         match self.keeps[place as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&place) {
-            // (Constants keep a second address from going to others for as long as they are shown.)
-            None if !self.is_short(place) || !SECONDS_BACK.on() => return,
-            None => {}
+            None => return,
             Some(Keep::Ours(t)) if Arc::strong_count(t) == 1 => {
                 self.counts.ended.fetch_add(1, Relaxed);
                 self.counts.ended_bytes.fetch_add(t.bytes, Relaxed);
@@ -1841,6 +1719,7 @@ impl Views {
     pub(crate) fn frame(&self) {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         self.places.frame();
+        self.blocks.frame();
         self.seconds_go(now);
         {
             let mut c = self.copies.lock().unwrap_or_else(|e| e.into_inner());
@@ -1889,8 +1768,7 @@ impl Views {
     /// out ([`Space::line`]) it says how many could be taken back.
     fn named(&self) -> (usize, Vec<bool>) {
         let (mut slots, mut granules) = (0, vec![false; 1 << 15]);
-        // (What a slot of the ring shows was asked for in the frame it was made, and is over long before that is long ago.)
-        for word in &self.short_of[..TITLE as usize] {
+        for word in &self.short_of {
             let word = word.load(Relaxed);
             if word & BYTES != 0 {
                 slots += 1;
@@ -1926,11 +1804,10 @@ impl Views {
             return;
         }
         let mut before = self.named_before.lock().unwrap_or_else(|e| e.into_inner());
-        if self.hangs.load(Relaxed) || !self.space.seconds_low() {
+        if !self.space.seconds_low() {
             before.clear();
             return;
         }
-        let began = Instant::now();
         let (_, named) = self.named();
         // (One that was shown the last time may still be read. So the first time says only what is.)
         if before.len() == named.len() {
@@ -1938,7 +1815,6 @@ impl Views {
             self.space.seconds_go(&before);
         }
         *before = named;
-        self.space.counts.second_longest.fetch_max(began.elapsed().as_micros() as u64, Relaxed);
     }
 
     pub(crate) fn line(&self) -> String {
@@ -2204,135 +2080,37 @@ mod tests {
 
     #[test]
     fn blocks_go_round_and_say_when_they_are_too_few() {
-        let b = Blocks::new(5, None);
+        let b = Blocks::new(4);
         let (busy, idle) = (|_: Instant| false, |_: Instant| true);
-        assert_eq!([(); 4].map(|()| b.take(true, None, busy)), [Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!([(); 4].map(|()| b.take(busy)), [0, 1, 2, 3]);
         assert_eq!((b.over.load(Relaxed), b.waited.load(Relaxed)), (0, 0));
-        // All of them are this frame's, whose lists are open: nothing the card could be through with gives one back.
-        assert_eq!((b.take(true, Some(Instant::now()), idle), b.over.load(Relaxed)), (None, 1));
-        // A frame's blocks are free again when the frames after it have passed, and the card is through with it.
-        (0..=RING_FRAMES).for_each(|_| b.frame(b.taken(), busy));
-        assert_eq!(b.done.load(Relaxed), 0);
-        b.frame(b.taken(), idle);
-        assert_eq!((b.take(true, None, busy), b.over.load(Relaxed), b.most.load(Relaxed)), (Some(0), 1, 4));
+        // All of them are this frame's: nothing the card could be through with gives one back.
+        assert_eq!((b.take(idle), b.over.load(Relaxed)), (0, 1));
+        // A frame's blocks are free again when the frames after it have passed.
+        (0..=RING_FRAMES).for_each(|_| b.frame());
+        assert_eq!((b.take(busy), b.over.load(Relaxed), b.most.load(Relaxed)), (1, 1, 5));
         assert_eq!((b.waited.load(Relaxed), b.in_use.load(Relaxed)), (1, 4));
-        // With a list that never ends there are not ever more of them.
-        (0..200).for_each(|_| b.frame(b.taken(), busy));
-        assert_eq!(b.ends.lock().unwrap().len(), 64);
     }
 
     #[test]
     fn a_block_the_card_still_reads_is_waited_for() {
-        let b = Blocks::new(5, None);
-        let busy = |_: Instant| false;
-        (0..3).for_each(|n| assert_eq!(b.take(true, None, busy), Some(n)));
-        b.frame(b.taken(), busy);
-        assert_eq!(b.take(true, None, busy), Some(3));
-        // The card gets through with the first frame's lists while somebody asks, whose own list is younger.
+        let b = Blocks::new(4);
+        (0..3).for_each(|n| assert_eq!(b.take(|_| false), n));
+        b.frame();
+        assert_eq!(b.take(|_| false), 3);
+        // The card gets through with the first frame's lists while somebody asks.
         let asked = AtomicU64::new(0);
-        assert_eq!(b.take(true, Some(Instant::now() + Duration::from_secs(1)), |_| asked.fetch_add(1, Relaxed) >= 2), Some(0));
+        assert_eq!(b.take(|_| asked.fetch_add(1, Relaxed) >= 2), 0);
         assert_eq!((b.over.load(Relaxed), b.waited.load(Relaxed), asked.load(Relaxed)), (0, 1, 3));
         // The other two of them are free with that.
-        assert_eq!([(); 2].map(|()| b.take(true, None, busy)), [Some(1), Some(2)]);
+        assert_eq!([(); 2].map(|()| b.take(|_| false)), [1, 2]);
         assert_eq!((b.over.load(Relaxed), b.waited.load(Relaxed)), (0, 1));
-        // The next is of a frame that has not ended: nobody gets it, and nobody waits like that again before some come free.
-        assert_eq!([(); 2].map(|()| b.take(true, None, busy)), [None, None]);
+        // The next is of a frame that has not ended: it is written over, and nobody waits for more in this frame.
+        assert_eq!([(); 2].map(|()| b.take(|_| false)), [3, 0]);
         assert_eq!((b.over.load(Relaxed), b.waited.load(Relaxed)), (2, 3));
-        b.frame(b.taken(), busy);
-        assert!(b.done.load(Relaxed) == 3 && b.in_vain[1].load(Relaxed));
-        (0..RING_FRAMES).for_each(|_| b.frame(b.taken(), |_| true));
-        assert!(b.done.load(Relaxed) == 7 && !b.in_vain[1].load(Relaxed));
-    }
-
-    /// A list begun while a frame ends has what it takes until the next one, and so has the recorder's next list: it fills up the same block.
-    #[test]
-    fn what_is_taken_while_a_frame_ends_belongs_to_the_next() {
-        let b = Blocks::new(5, None);
-        let taken = b.taken();
-        assert_eq!(b.take(true, None, |_| true), Some(0));
-        b.frame(taken, |_| true);
-        (1..4).for_each(|n| assert_eq!(b.take(true, None, |_| true), Some(n)));
-        // The card is through with all that was begun before that end: the block is not free by that.
-        assert_eq!(b.take(true, Some(Instant::now()), |_| true), None);
-        assert_eq!((b.done.load(Relaxed), b.over.load(Relaxed)), (0, 1));
-        // By the next end it is.
-        b.frame(b.taken(), |_| true);
-        assert_eq!((b.take(true, None, |_| true), b.done.load(Relaxed), b.over.load(Relaxed)), (Some(0), 4, 1));
-    }
-
-    #[test]
-    fn nobody_waits_for_his_own_list() {
-        let b = Blocks::new(5, None);
-        let mine = Instant::now();
-        (0..4).for_each(|n| assert_eq!(b.take(true, Some(mine), |_| false), Some(n)));
-        // The frame ends while the list is open.
-        b.frame(b.taken(), |_| false);
-        let asked = Instant::now();
-        assert_eq!(b.take(true, Some(mine), |when| when < mine), None);
-        assert!(asked.elapsed() < FOR_A_BLOCK && !b.in_vain[1].load(Relaxed));
-        assert_eq!((b.over.load(Relaxed), b.waited.load(Relaxed)), (1, 1));
-    }
-
-    #[test]
-    fn what_gets_no_block_goes_where_nobody_reads() {
-        let b = Blocks::new(64, Some(10));
-        let all: HashSet<_> = (0..10).filter_map(|_| b.take(true, None, |_| false)).collect();
-        assert!(all.len() == 10 && (0..100).map(|n| b.waste(n)).all(|w| (56..64).contains(&w) && !all.contains(&w)));
-        assert_eq!((0..8).map(|n| b.waste(n)).collect::<HashSet<_>>().len(), 8);
-        // Nobody can ask for more than there are, or for none.
-        assert_eq!([Some(10_000), Some(1000), Some(0), None].map(|most| Blocks::new(1535, most).count), [1503, 1000, 1, 1503]);
-    }
-
-    /// What programs of computing write is read for many frames: draws leave them the last ones.
-    #[test]
-    fn draws_leave_the_last_ones_to_what_must_be() {
-        let (b, mine) = (Blocks::new(64, Some(13)), Some(Instant::now()));
-        let of_draws = (0..13).filter(|_| b.take(false, mine, |_| false).is_some()).count();
-        assert_eq!((of_draws, b.over.load(Relaxed)), (10, 3));
-        assert!(b.said[0].load(Relaxed) && !b.said[1].load(Relaxed));
-        assert_eq!([(); 4].map(|()| b.take(true, mine, |_| false)), [Some(10), Some(11), Some(12), None]);
-        assert!(b.said[1].load(Relaxed), "that is said by itself, whatever was said of draws");
-        // Where draws waited in vain, what must be still waits.
-        let b = Blocks::new(64, Some(4));
-        (0..3).for_each(|_| assert!(b.take(false, None, |_| false).is_some()));
-        b.frame(b.taken(), |_| false);
-        assert!(b.take(true, None, |_| false).is_some() && b.take(false, None, |_| false).is_none());
-        assert_eq!([0, 1].map(|i| b.in_vain[i].load(Relaxed)), [true, false]);
-        assert_eq!((b.take(true, None, |_| true), b.in_vain[0].load(Relaxed)), (Some(0), false));
-        // A single one is for everybody.
-        assert_eq!(Blocks::new(64, Some(0)).take(false, None, |_| false), Some(0));
-    }
-
-    /// The game runs less far ahead where the next frame would not have enough.
-    #[test]
-    fn a_frame_waits_at_its_end_for_what_the_next_one_needs() {
-        let (busy, idle, long) = (|_: Instant| false, |_: Instant| true, Duration::from_secs(5));
-        // (Ten of them for draws.)
-        let b = Blocks::new(64, Some(13));
-        let four = |b: &Blocks| {
-            (0..4).for_each(|_| assert!(b.take(false, None, busy).is_some()));
-            b.frame(b.taken(), busy);
-        };
-        four(&b);
-        assert_eq!(b.makes_room(long, busy), None, "six are left, and five are wanted");
-        four(&b);
-        // Two are left. The card is not through with the frame before in time; then it is.
-        let short = Duration::from_millis(5);
-        assert!(b.makes_room(short, busy).is_some_and(|took| took >= short) && b.done.load(Relaxed) == 0);
-        // That was in vain: the next one looks only.
-        let asked = Instant::now();
-        assert!(b.makes_room(long, busy).is_none() && asked.elapsed() < long);
-        assert!(b.makes_room(long, idle).is_none() && !b.in_vain[2].load(Relaxed), "it was through at once, and nobody waited");
-        // (Not the one that has just ended, whatever the card says.)
-        assert_eq!((b.done.load(Relaxed), b.makes_room(long, busy)), (4, None));
-        // It gets through while the frame waits.
-        four(&b);
-        let asked = AtomicU64::new(0);
-        assert!(b.makes_room(long, |_| asked.fetch_add(1, Relaxed) >= 4).is_some_and(|took| took < long));
-        // One frame alone took all there are: there is nothing to wait for, and nobody is told of a wait.
-        let b = Blocks::new(64, Some(5));
-        four(&b);
-        assert_eq!((b.makes_room(long, busy), b.in_vain[2].load(Relaxed)), (None, false));
+        // What a frame's end knows does not take back what is known already.
+        b.frame();
+        assert!(b.done.load(Relaxed) == 3 && !b.in_vain.load(Relaxed));
     }
 
     #[test]

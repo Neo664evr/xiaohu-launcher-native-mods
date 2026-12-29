@@ -63,9 +63,9 @@ pub(super) const STEPS: [Step; 1] = [
     // alone. 7 on NVIDIA's: forms for those cards beside the usual ones, `src/nvidia.rs` of the pack maker; the usual ones are taken from the file
     // before. 7 for all other cards, 6 left out, so that nothing is taken from a file of 5 or before: AMD's programs all came out anew, by the floats'
     // rules, the wider places in the heap and the shapes for a Radeon. 8 on NVIDIA's: the pairs' list of values stands beside their code. 9 on the others, 8 left out as 6 was: AMD's
-    // programs once more, all of them. Without a number of their own on NVIDIA's: compute programs of the light written anew and the
-    // wide builds of pairs. They run for nobody who does not ask, and a file made before has none of them: there the two switches do nothing.)
-    Step { file: "render.pack", tag: b"XNATIVE2", version: 9, nvidia: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // programs once more, all of them. 11 on the others, 10 left out: AMD's programs that trace rays end a walk
+    // along a ray after so many hits, and take no ray that begins at infinity.)
+    Step { file: "render.pack", tag: b"XNATIVE2", version: 11, nvidia: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

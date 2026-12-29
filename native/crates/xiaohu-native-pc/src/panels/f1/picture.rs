@@ -69,21 +69,13 @@ enum Set {
 
 impl Preset {
     fn sets(&self) -> Vec<Set> {
-        let (screen, small_card) = crate::settings::screen_and_small();
-        self.sets_for(screen, small_card)
-    }
-
-    fn sets_for(&self, screen: Option<(u32, u32)>, small_card: bool) -> Vec<Set> {
-        let base = if self.series_s {
+        let resolution = if self.series_s {
             "1920x1080"
         } else if self.x_res == "4k" {
             "3840x2160"
         } else {
             "2560x1440"
         };
-        // Keep the preset's vertical tier in the screen's shape (as first-start filling and
-        // hardware auto-detect do); 16:9 screens stay on `base` unchanged.
-        let resolution = screen.map_or(base, |screen| crate::settings::filling(base, screen, small_card));
         // Series S: the scene's height is DLSS's mode (Xiaohu Native's `S_MODES`).
         let dlss = if self.series_s {
             match self.s_res {
@@ -169,20 +161,6 @@ fn apply(s: &mut State, set: &Set) {
             }
         }
     }
-}
-
-/// What the preset of this name would set, but for what is fixed (nothing for CUSTOM): for the line that says whether it fits the card.
-pub(super) fn preview(s: &State, name: &str) -> super::fits::Preview {
-    let mut new = super::fits::Preview::default();
-    let Some((_, preset)) = PRESETS.iter().find(|(n, _)| *n == name) else { return new };
-    for set in preset.sets().into_iter().filter(|set| holds(s, set).is_some()) {
-        match set {
-            Set::Console(series_s) => new.series_s = Some(series_s),
-            Set::Opt(key, text) => new.opts.extend(s.opts.iter().find(|o| o.def.key == key).and_then(|o| super::parse(o.def, text)).map(|pick| (key, pick))),
-            Set::Start(var, value) => new.starts.extend(start_of(var, value)),
-        }
-    }
-    new
 }
 
 /// The preset shown but not applied yet (left and right on the row), by
@@ -288,49 +266,4 @@ pub(super) fn value_name(key: &str, value: &str, name: &'static str) -> String {
         };
     }
     extra::name(name).to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn resolution_of(name: &str, screen: Option<(u32, u32)>, small_card: bool) -> &'static str {
-        let preset = PRESETS.iter().find(|(n, _)| *n == name).unwrap().1;
-        preset
-            .sets_for(screen, small_card)
-            .into_iter()
-            .find_map(|set| match set {
-                Set::Opt("resolution", text) => Some(text),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    #[test]
-    fn presets_keep_16_9_unchanged_and_fill_wide_or_tall_screens() {
-        // Every 16:9 screen (and an unknown screen) keeps the exact stock 16:9 preset sizes.
-        for screen in [None, Some((1366, 768)), Some((1920, 1080)), Some((2560, 1440)), Some((3840, 2160))] {
-            assert_eq!(resolution_of("ultra", screen, false), "1920x1080", "{screen:?}");
-            assert_eq!(resolution_of("low", screen, false), "1920x1080", "{screen:?}");
-            assert_eq!(resolution_of("medium", screen, false), "1920x1080", "{screen:?}");
-            assert_eq!(resolution_of("high", screen, false), "2560x1440", "{screen:?}");
-            assert_eq!(resolution_of("veryhigh", screen, false), "2560x1440", "{screen:?}");
-            assert_eq!(resolution_of("max", screen, false), "3840x2160", "{screen:?}");
-        }
-        // 21:9 screens stay in 21:9 instead of locking 16:9 side bars.
-        assert_eq!(resolution_of("medium", Some((3440, 1440)), false), "2560x1080");
-        assert_eq!(resolution_of("high", Some((3440, 1440)), false), "3440x1440");
-        assert_eq!(resolution_of("max", Some((3440, 1440)), false), "3440x1440");
-        assert_eq!(resolution_of("medium", Some((3840, 1600)), false), "2560x1080");
-        assert_eq!(resolution_of("high", Some((3840, 1600)), false), "3440x1440");
-        assert_eq!(resolution_of("max", Some((3840, 1600)), false), "3840x1600");
-        assert_eq!(resolution_of("high", Some((2560, 1080)), false), "2560x1080");
-        // 32:9 and 16:10 screens fill in their shape, respecting the small-card cap.
-        assert_eq!(resolution_of("medium", Some((5120, 1440)), false), "3840x1080");
-        assert_eq!(resolution_of("medium", Some((5120, 1440)), true), "1920x1080");
-        assert_eq!(resolution_of("high", Some((5120, 1440)), false), "5120x1440");
-        assert_eq!(resolution_of("medium", Some((2560, 1600)), false), "1920x1200");
-        assert_eq!(resolution_of("high", Some((2560, 1600)), false), "2560x1600");
-        assert_eq!(resolution_of("max", Some((3840, 2400)), false), "3840x2400");
-    }
 }

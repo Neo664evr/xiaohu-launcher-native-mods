@@ -63,21 +63,12 @@ pub(crate) fn now(row: &str, values: &[(&str, &str)]) -> Option<usize> {
         None => o.pick.or_else(|| place(o.classic.as_deref()?)),
     };
     let of = |pick: Option<usize>| values.iter().position(|(value, _)| choice(row, value, o.def) == Some(pick));
-    let nearest_to = |is: f64| {
+    // (Of a value between the row's the nearest.)
+    let nearest = || {
+        let is = o.def.choices[pick.or_else(|| place(&o.usual))?].value;
         let far = |value: &str| choice(row, value, o.def).flatten().map_or(f64::MAX, |i| (o.def.choices[i].value - is).abs());
         (0..values.len()).min_by(|&a, &b| far(values[a].0).total_cmp(&far(values[b].0)))
     };
-    if let Some((value, _)) = &o.fixed
-        && pick.is_none()
-        && let Ok(raw) = value.trim().trim_end_matches('%').parse::<f64>()
-    {
-        let is = if value.trim().ends_with('%') { raw / 100.0 } else { raw };
-        if let Some(at) = nearest_to(is) {
-            return Some(at);
-        }
-    }
-    // (Of a value between the row's the nearest.)
-    let nearest = || nearest_to(o.def.choices[pick.or_else(|| place(&o.usual))?].value);
     Some(of(pick).or_else(|| of(Some(place(&o.usual)?))).or_else(nearest).unwrap_or(0))
 }
 

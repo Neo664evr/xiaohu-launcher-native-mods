@@ -11,7 +11,6 @@ struct One {
     id: u32,
     group: u16,
     number: u8,
-    core: u8,
     class: u8,
 }
 
@@ -33,12 +32,7 @@ pub fn fast() -> usize {
     now()[1]
 }
 
-/// On how many cores the fast ones are: half as many where each has two threads.
-pub fn fast_cores() -> usize {
-    now()[2]
-}
-
-fn now() -> [usize; 3] {
+fn now() -> [usize; 2] {
     let all = std::thread::available_parallelism().map_or(1, |n| n.get());
     count(all, &every(), held(), &wished())
 }
@@ -92,58 +86,55 @@ fn entries(mut text: &[u8]) -> Vec<One> {
             break;
         }
         if word(&text[4..]) == 0 {
-            all.push(One { id: word(&text[8..]), group: u16::from_le_bytes([text[12], text[13]]), number: text[14], core: text[15], class: text[18] });
+            all.push(One { id: word(&text[8..]), group: u16::from_le_bytes([text[12], text[13]]), number: text[14], class: text[18] });
         }
         text = &text[size..];
     }
     all
 }
 
-/// Of `every` one, `all` in number, those in the mask and among the wished; of these the fast ones; and the cores these are on.
-fn count(all: usize, every: &[One], mask: Option<usize>, wished: &[u32]) -> [usize; 3] {
+/// Of `every` one, `all` in number, those in the mask and among the wished; and of these the fast ones.
+fn count(all: usize, every: &[One], mask: Option<usize>, wished: &[u32]) -> [usize; 2] {
     let masked = |one: &&One| mask.is_none_or(|mask| one.group == 0 && one.number < 64 && mask >> one.number & 1 != 0);
     let may: Vec<_> = every.iter().filter(masked).filter(|one| wished.is_empty() || wished.contains(&one.id)).collect();
     if may.is_empty() {
         // (Windows says nothing of them, or a wish that no longer fits: then it goes by the mask.)
         let n = mask.map_or(all, |mask| (mask.count_ones() as usize).min(all)).max(1);
-        // (Of its cores nobody knows then. Two threads on each is what most have.)
-        return [n, n, n.div_ceil(2)];
+        return [n, n];
     }
     let best = may.iter().map(|one| one.class).max();
-    let fast: Vec<_> = may.iter().filter(|one| Some(one.class) == best).collect();
-    let cores: std::collections::BTreeSet<_> = fast.iter().map(|one| (one.group, one.core)).collect();
-    [may.len(), fast.len(), cores.len()]
+    [may.len(), may.iter().filter(|one| Some(one.class) == best).count()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// So many of the fast kind, two on each core, then so many of the other with a core each. (Windows names a core by its first processor.)
+    /// So many of the fast kind, then so many of the other.
     fn pc(fast: usize, slow: usize) -> Vec<One> {
-        (0..fast + slow).map(|n| One { id: 256 + n as u32, group: 0, number: n as u8, core: (if n < fast { n & !1 } else { n }) as u8, class: u8::from(n < fast && slow > 0) }).collect()
+        (0..fast + slow).map(|n| One { id: 256 + n as u32, group: 0, number: n as u8, class: u8::from(n < fast && slow > 0) }).collect()
     }
 
     #[test]
     fn a_process_that_is_held_has_fewer() {
         let of = |mask, wished: &[u32]| count(16, &pc(16, 0), mask, wished);
-        assert_eq!([of(None, &[]), of(Some(0xFFF), &[]), of(Some(0x5555), &[])], [[16, 16, 8], [12, 12, 6], [8; 3]]);
+        assert_eq!([of(None, &[]), of(Some(0xFFF), &[]), of(Some(0x5555), &[])], [[16; 2], [12; 2], [8; 2]]);
         // By a wish, by both, and by a wish for what the mask does not have.
         let first: Vec<u32> = (256..264).collect();
-        assert_eq!([of(None, &first), of(Some(0xFF0), &first), of(Some(0xF000), &first)], [[8, 8, 4], [4, 4, 2], [4, 4, 2]]);
+        assert_eq!([of(None, &first), of(Some(0xFF0), &first), of(Some(0xF000), &first)], [[8; 2], [4; 2], [4; 2]]);
     }
 
     #[test]
     fn where_windows_says_nothing_it_goes_by_the_mask() {
-        assert_eq!([count(16, &[], None, &[]), count(16, &[], Some(0xFFF), &[]), count(0, &[], None, &[])], [[16, 16, 8], [12, 12, 6], [1; 3]]);
+        assert_eq!([count(16, &[], None, &[]), count(16, &[], Some(0xFFF), &[]), count(0, &[], None, &[])], [[16; 2], [12; 2], [1; 2]]);
     }
 
     #[test]
     fn slow_cores_count_and_are_no_fast_ones() {
         // Six fast cores of two threads with four, and with eight, slow ones.
-        assert_eq!([count(16, &pc(12, 4), None, &[]), count(20, &pc(12, 8), None, &[])], [[16, 12, 6], [20, 12, 6]]);
+        assert_eq!([count(16, &pc(12, 4), None, &[]), count(20, &pc(12, 8), None, &[])], [[16, 12], [20, 12]]);
         // Held to the slow ones alone: these are its best.
-        assert_eq!(count(16, &pc(12, 4), Some(0xF000), &[]), [4; 3]);
+        assert_eq!(count(16, &pc(12, 4), Some(0xF000), &[]), [4, 4]);
     }
 
     #[test]
@@ -153,17 +144,17 @@ mod tests {
             e[..4].copy_from_slice(&32u32.to_le_bytes());
             e[4..8].copy_from_slice(&kind.to_le_bytes());
             e[8..12].copy_from_slice(&id.to_le_bytes());
-            (e[14], e[15], e[18]) = (number, number & !1, class);
+            (e[14], e[18]) = (number, class);
             e
         };
         // One of another kind is passed over, and one that is cut short ends it.
-        let text = [one(256, 0, 0, 1), one(9, 5, 7, 7), one(257, 0, 3, 0), one(258, 0, 2, 0)[..30].to_vec()].concat();
-        assert_eq!(entries(&text), [One { id: 256, group: 0, number: 0, core: 0, class: 1 }, One { id: 257, group: 0, number: 3, core: 2, class: 0 }]);
+        let text = [one(256, 0, 0, 1), one(9, 5, 7, 7), one(257, 0, 1, 0), one(258, 0, 2, 0)[..30].to_vec()].concat();
+        assert_eq!(entries(&text), [One { id: 256, group: 0, number: 0, class: 1 }, One { id: 257, group: 0, number: 1, class: 0 }]);
     }
 
     #[test]
     fn this_pc_has_some() {
-        let [all, fast, cores] = now();
-        assert!(1 <= cores && cores <= fast && fast <= all && all <= std::thread::available_parallelism().unwrap().get());
+        let [all, fast] = now();
+        assert!(1 <= fast && fast <= all && all <= std::thread::available_parallelism().unwrap().get());
     }
 }

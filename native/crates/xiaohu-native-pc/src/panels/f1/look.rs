@@ -275,7 +275,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.language", &["language"]),
             ("look.section.output", &["+display_mode", "+monitor", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
             ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title"]),
-            ("look.section.power", &["+keep_awake", "+background_fps", "+pause_idle", "+record_side", "+cores"]),
+            ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side", "+cores"]),
             ("look.section.achievements", &["+achievements", "+pause_entries"]),
             ("look.section.screenshots", &["+screenshot_folder", "+phone_photos"]),
             ("look.section.sound", &["+dsp_gain"]),
@@ -389,7 +389,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // What the menu does (profiles, export, preload, save...) is on the action bar under
         // every tab ([`entries`]), not here.
         &[
-            ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_key", "+menu_layout", "+menu_graphs"]),
+            ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_layout", "+menu_graphs"]),
             ("look.section.folders", &["*zip_logs"]),
             ("look.section.shaders", &["+preload_workers"]),
         ],
@@ -903,7 +903,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                         "picture_preset"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
-                        |"menu_key"|"menu_layout"|"menu_graphs"),
+                        |"menu_layout"|"menu_graphs"),
                     Item::Neural(_)=>true,
                     _=>true,
                 });
@@ -3033,8 +3033,6 @@ fn view(s: &State) -> View {
     };
     if let Some(why) = subject.and_then(|item| not_ready(s, item)) {
         notes = vec![why.to_owned()];
-    } else if let Some(line) = subject.and_then(|item| super::fits::for_row(s, item, s.menu.look.choosing)) {
-        notes.insert(0, format!("{}{line}", dmenu::WARNS));
     }
     // An untested option of the title's: its effect here is not known.
     if matches!(subject, Some(Item::Opt(o)) if s.opts[o].def.page == Page::Untested) {
@@ -3050,7 +3048,6 @@ fn view(s: &State) -> View {
     let bound: Vec<String> = (0..mouse::CONTROLS.len()).map(binding_shown).collect();
     let unbound = t("look.bind.none");
     let mut tags = vec![Vec::new(); lines.len()];
-    let over = super::fits::over(s);
     for &(line, item) in &line_items {
         let mut row: Vec<(String, dmenu::Mark)> = Vec::new();
         if tabs[tab].name == SEARCH
@@ -3081,9 +3078,6 @@ fn view(s: &State) -> View {
         }
         if matches!(lines.get(line), Some(Line::Row { pending: true, .. })) {
             row.push((upper(t("look.tag.restart"), chinese), dmenu::Mark::Warn));
-        }
-        if over && super::fits::helps(s, item) {
-            row.push((upper(t("look.tag.memory"), chinese), dmenu::Mark::Warn));
         }
         if s.menu.look.studio.initial.iter().find(|(i,_)|*i==item)
             .is_some_and(|val| !s.menu.look.studio.last.contains(val)) {

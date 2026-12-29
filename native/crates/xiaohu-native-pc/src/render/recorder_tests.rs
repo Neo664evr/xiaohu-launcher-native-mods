@@ -77,9 +77,6 @@ impl Lists for AtOnce {
     fn through(&self, when: Instant) -> bool {
         self.open.lock().unwrap().values().all(|(_, since)| *since > when)
     }
-    fn since(&self, open: &Open) -> Instant {
-        self.open.lock().unwrap()[&open.number].1
-    }
 }
 
 // The engine's functions.
@@ -626,14 +623,6 @@ fn reads(name: &str, flags: u32, code: Vec<u8>) -> bool {
     (want[1], want[8], want[3]) = (0, 0, 0);
     assert_eq!(d.results(want.len()), want);
     d.rec.segment();
-    // What a segment has sent counts as its own until it is over: a later list of it waits for none of that.
-    assert_eq!(d.rec.mine(), None);
-    // SAFETY: as above.
-    assert!(unsafe { d.rec.aside(&[], |_| ()) && d.rec.begin() });
-    let first = d.rec.first.expect("one was sent");
-    assert!(first <= d.rec.began && d.rec.mine() == Some(first));
-    d.rec.segment();
-    assert_eq!((d.rec.first, d.rec.mine()), (None, None));
     d.r.frame();
     d.quiet();
     true
@@ -1569,4 +1558,19 @@ fn a_barrier_counts_where_no_layout_of_ours_changes() {
     for (layouts, access) in [([2, 6], [0x8, 0x80]), ([4, 5], [0x20, 0x40]), ([6, 2], [0x80, 0x8]), ([6, 3], [0x80, 0x10]), ([6, 7], [0x80, 0x800]), ([6, 6], [0x80, 0x8000_0000])] {
         assert!(!at_the_same_place(layouts, access), "{layouts:?}");
     }
+}
+
+#[test]
+fn the_plants_of_the_fields_are_drawn_in_turn_on_an_rx_7000() {
+    let cards = [Some(Radeon::Rdna2), Some(Radeon::Rdna3), Some(Radeon::Later), None];
+    assert_eq!(cards.map(|card| in_turn(Some(FIELD_PLANTS), card, false, true)), [false, true, false, false]);
+    let rx_7000 = |mesh, wine, asked| in_turn(mesh, Some(Radeon::Rdna3), wine, asked);
+    assert!(!rx_7000(Some(FIELD_PLANTS + 1), false, true) && !rx_7000(None, false, true));
+    assert!(!rx_7000(Some(FIELD_PLANTS), true, true) && !rx_7000(Some(FIELD_PLANTS), false, false));
+}
+
+#[test]
+fn the_gathers_wait_on_amds_driver_alone() {
+    assert_eq!(GATHERS.map(|p| [gathers(Some(p), true), gathers(Some(p), false)]), [[true, false]; 2]);
+    assert!(!gathers(None, true) && !gathers(Some(GATHERS[0] + 1), true));
 }

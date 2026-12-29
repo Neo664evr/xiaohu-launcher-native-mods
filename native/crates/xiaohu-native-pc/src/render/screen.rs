@@ -110,8 +110,6 @@ struct State {
     /// The picture without what lies over it, for Streamline, and whether that wanted anything of the frame before.
     plain: Option<Plain>,
     gathered: bool,
-    /// What the generated pictures last looked like, for [`super::guard::they_are`].
-    like: Option<super::guard::Like>,
     /// How large the window is inside.
     inside: Option<[u32; 2]>,
     /// So often one after the other its buffers did not take another size.
@@ -150,7 +148,6 @@ impl Screen {
             generated: Generated::default(),
             plain: None,
             gathered: false,
-            like: None,
             inside: None,
             unchanged: 0,
             warp: warp::Warp::default(),
@@ -160,21 +157,6 @@ impl Screen {
             microseconds: 0,
             whys: BTreeMap::new(),
         }))))
-    }
-
-    /// Everything is made anew in another size ([`super::reset`]): the generated pictures, what makes them, and what lists of ours kept go first. Whether they did.
-    /// (Whoever has the screen may wait for the one who asks: that is not waited for.)
-    pub(crate) fn makes_room(&self) -> bool {
-        const LONGEST: Duration = Duration::from_millis(20);
-        let began = Instant::now();
-        loop {
-            match self.0.try_lock() {
-                Ok(mut s) => return s.makes_room(),
-                Err(std::sync::TryLockError::Poisoned(s)) => return s.into_inner().makes_room(),
-                Err(std::sync::TryLockError::WouldBlock) if began.elapsed() < LONGEST => std::thread::sleep(Duration::from_micros(200)),
-                Err(std::sync::TryLockError::WouldBlock) => return false,
-            }
-        }
     }
 
     /// The engine shows a frame of `count` pictures.
@@ -189,6 +171,8 @@ impl Screen {
         if s.lost || count == 0 || first.is_null() {
             return;
         }
+        // (Before a library for generated pictures is asked for one on a card that is gone. That ends here, not in its driver.)
+        ends_if_gone(&s.device, "the card had stopped before it");
         // SAFETY: the caller's.
         let done = s.show(unsafe { std::slice::from_raw_parts(first, count as usize) });
         s.has_pacer(&self.0);
@@ -361,19 +345,7 @@ impl State {
             return Ok(());
         }
         self.catch_up()?;
-        if !self.generated.on() {
-            // (Those lists are not used again for now, and still have the pictures and who made them.)
-            self.lets_go_lists();
-        }
         let gathers = through && self.gathers();
-        if !gathers && each == 0 {
-            self.plain = None;
-        }
-        if gathers || (intels && each > 0) {
-            let texel = if shown == DXGI_FORMAT_R16G16B16A16_FLOAT { 8 } else { 4 };
-            let pixels = u64::from(size[0]) * u64::from(size[1]);
-            self.note_like(super::guard::Like { pixels, texel, over: 0, dlss: gathers });
-        }
         let inputs = if gathers || each > 0 { generate::take() } else { None };
         // (Apart from it, if there is something apart. Intel's wants it in any case.)
         let apart = inputs.is_some() && (intels || over.is_some() || !panes.is_empty());
@@ -522,47 +494,17 @@ impl State {
 }
 
 impl State {
-    /// Lets completed command lists release the pictures and generators they held.
-    pub(super) fn lets_go_lists(&mut self) {
-        self.air.lets_go();
-        if let Some(front) = &mut self.front {
-            front.air.lets_go();
-        }
-    }
-
-    /// Tells [`super::guard`] what the generated pictures look like whenever that changes.
-    fn note_like(&mut self, like: super::guard::Like) {
-        if self.like != Some(like) {
-            self.like = Some(like);
-            super::guard::they_are(like);
-        }
-    }
-
-    /// See [`Screen::makes_room`].
-    fn makes_room(&mut self) -> bool {
-        // (The engine's lists are over, so these are soon. If they are not, all stays as it is.)
-        const SOON: Duration = Duration::from_millis(500);
-        if self.air.settle_in(&self.queue, SOON).is_err() {
-            return false;
-        }
-        if let Some(front) = &mut self.front
-            && front.air.settle_in(&front.queue, SOON).is_err()
-        {
-            return false;
-        }
-        self.air.lets_go();
-        self.front.iter_mut().for_each(|front| front.air.lets_go());
-        self.generated.lets_go()
-    }
-
     /// Until the card is through with all of ours.
     fn settle(&mut self) -> Result<(), String> {
+        self.generated.nobody_presents();
         self.air.settle(&self.queue)?;
+        self.generated.settle()?;
         self.front.as_mut().map_or(Ok(()), |front| front.air.settle(&front.queue))
     }
 
     /// The window's buffers go: a window has one set at a time, and other ones are to come. (The card is through with every present.)
     fn let_go(&mut self) {
+        self.generated.nobody_presents();
         let Some(mut chain) = self.chain.take() else { return };
         chain.targets.clear();
         // (Programs that draw into the window's buffers, as overlays do, hold them until these change their size, and hold them for good if they
@@ -587,9 +529,7 @@ impl State {
         let through = self.chain.as_ref().is_some_and(|c| c.through) || self.chain.is_none() && streamline::has_reflex();
         // (Not for every film without generated pictures.)
         let intels = self.intels();
-        // (Nor for every time the card's memory is full: that would have the card drained and the buffers made anew twice, for no memory at all.)
-        let aside = super::guard::stands_aside() && generate::is_made();
-        let wanted = !through && !intels && needs_front(self.front.is_some(), &generate::stands(), aside);
+        let wanted = !through && !intels && generate::wanted().is_ok_and(|each| each > 0 || self.front.is_some() && generate::stands().0 > 0);
         if wanted == self.front.is_some() && self.chain.as_ref().is_none_or(|c| c.intel.is_some() == intels) {
             return Ok(());
         }
@@ -604,15 +544,6 @@ impl State {
         }
         reflex::generates(wanted);
         Ok(())
-    }
-}
-
-/// Whether the window needs a queue of its own. `there`: it has one; `aside`: pictures would be made but for the card's memory.
-fn needs_front(there: bool, (asked, _, each): &(u32, generate::Generator, Result<u32, String>), aside: bool) -> bool {
-    match each {
-        Ok(0) => there && *asked > 0,
-        Ok(_) => true,
-        Err(_) => there && aside,
     }
 }
 
@@ -875,27 +806,31 @@ struct Front {
 
 impl Front {
     fn new(device: &ID3D12Device) -> Result<Front, String> {
-        let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0, ..Default::default() };
+        // (`XIAOHU_NATIVE_FG_FRONT_PLAIN=1`: it goes before nobody, to see what the engine's work loses by being put aside twice a frame. Pictures may come late.)
+        let plain = xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_FRONT_PLAIN");
+        let priority = if plain { D3D12_COMMAND_QUEUE_PRIORITY_NORMAL } else { D3D12_COMMAND_QUEUE_PRIORITY_HIGH };
+        let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, Priority: priority.0, ..Default::default() };
         // SAFETY: a plain creation.
         let queue = unsafe { device.CreateCommandQueue(&desc) }.map_err(err("a queue for the window"))?;
         Ok(Front { queue, air: Air::new(device)? })
     }
 }
 
-/// The present's lists.
+/// The present's lists, all for queues of one kind.
 struct Air {
+    kind: D3D12_COMMAND_LIST_TYPE,
     fence: ID3D12Fence,
     n: u64,
     all: Vec<Flight>,
 }
 
 /// A list that is closed, and its memory. (A new one is open; it is closed so that all begin alike.)
-fn new_list(device: &ID3D12Device) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList7), String> {
+fn new_list(device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList7), String> {
     // SAFETY: plain creations.
     unsafe {
-        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(err("memory for the present's list"))?;
+        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(kind).map_err(err("memory for the present's list"))?;
         let list: ID3D12GraphicsCommandList =
-            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(err("the present's list"))?;
+            device.CreateCommandList(0, kind, &allocator, None).map_err(err("the present's list"))?;
         list.Close().map_err(err("the present's list"))?;
         Ok((allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?))
     }
@@ -906,9 +841,13 @@ const LONGEST: Duration = Duration::from_secs(10);
 
 impl Air {
     fn new(device: &ID3D12Device) -> Result<Air, String> {
+        Air::of(device, D3D12_COMMAND_LIST_TYPE_DIRECT)
+    }
+
+    fn of(device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE) -> Result<Air, String> {
         // SAFETY: a plain creation.
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(err("a fence for the present"))?;
-        Ok(Air { fence, n: 0, all: Vec::new() })
+        Ok(Air { kind, fence, n: 0, all: Vec::new() })
     }
 
     /// The last signal the card has come to.
@@ -951,24 +890,7 @@ impl Air {
     /// Until the card is through with all, the last present as well: it comes after its list, and has the window's buffer until it is done.
     fn settle(&mut self, queue: &ID3D12CommandQueue) -> Result<(), String> {
         let n = self.mark(queue)?;
-        self.wait(n)?;
-        self.lets_go();
-        Ok(())
-    }
-
-    /// The same, but no longer than so long.
-    fn settle_in(&mut self, queue: &ID3D12CommandQueue, longest: Duration) -> Result<(), String> {
-        let n = self.mark(queue)?;
-        self.wait_for(n, longest)
-    }
-
-    /// What lists have that the card is through with goes now, and not when each is used again. (One that is open keeps its own.)
-    fn lets_go(&mut self) {
-        let done = self.done();
-        for f in self.all.iter_mut().filter(|f| !f.begun && f.until <= done) {
-            f.pictures.clear();
-            f.keeps.clear();
-        }
+        self.wait(n)
     }
 
     /// A signal behind all the queue was given: its number.
@@ -984,11 +906,14 @@ impl Air {
     fn open(&mut self, device: &ID3D12Device) -> Result<usize, String> {
         // SAFETY: a plain query.
         let done = unsafe { self.fence.GetCompletedValue() };
+        if done == u64::MAX {
+            return Err("the card is gone".into());
+        }
         let oldest = (0..self.all.len()).min_by_key(|&i| self.all[i].until);
         let i = match oldest {
             Some(i) if self.all[i].until <= done || self.all.len() >= IN_THE_AIR => i,
             _ => {
-                let (allocator, list) = new_list(device)?;
+                let (allocator, list) = new_list(device, self.kind)?;
                 self.all.push(Flight { allocator, list, begun: false, until: 0, pictures: Vec::new(), keeps: Vec::new() });
                 self.all.len() - 1
             }
@@ -996,7 +921,7 @@ impl Air {
         self.wait(self.all[i].until)?;
         let f = &mut self.all[i];
         if f.begun {
-            (f.allocator, f.list) = new_list(device)?;
+            (f.allocator, f.list) = new_list(device, self.kind)?;
         }
         f.pictures.clear();
         f.keeps.clear();
@@ -1217,13 +1142,23 @@ impl Chain {
 
     /// `paced`: a thread of ours or Streamline sees to the time, and nobody waits here.
     fn present(&self, paced: bool) -> Result<(), String> {
+        let (interval, how) = self.how(paced);
+        // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
+        let answer = unsafe { self.swap.Present(interval, how) };
+        self.answers(answer, interval, how)
+    }
+
+    /// With what the next present goes. (The wait for its time, if there is one, is here.)
+    fn how(&self, paced: bool) -> (u32, DXGI_PRESENT) {
         let even = !paced && refresh::wait(&self.swap, frames::drawn());
         let asked = refresh::interval();
         let interval = interval(paced, self.through && streamline::can_wait(), asked, no_tears());
         let ours = paced && !self.through && self.intel.is_none();
-        let (interval, how) = (interval, way(interval, !even && self.past_refresh(), ours && asked > 0));
-        // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
-        let answer = unsafe { self.swap.Present(interval, how) };
+        (interval, way(interval, !even && self.past_refresh(), ours && asked > 0))
+    }
+
+    /// What a present that went like that answered.
+    fn answers(&self, answer: windows::core::HRESULT, interval: u32, how: DXGI_PRESENT) -> Result<(), String> {
         // (Some answers are no failures and yet say that nothing was seen.)
         if answer.is_ok() && self.answered.replace(answer.0) != answer.0 {
             tracing::info!("PC renderer: a present answers {:#010x} now (0: shown; 0x087a0001: nobody sees the window)", answer.0);

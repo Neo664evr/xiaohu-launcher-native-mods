@@ -750,11 +750,3 @@ fn structures(d: &mut Desk, base: usize, b: usize) {
     assert_eq!(at_place!(SEGMENT_END, fn(usize) -> u64)(b), 0x101);
     calls();
 }
-
-/// As the engine's own comparison (+0x50403a0): one whose kind nobody has said yet is not closed, nor one of the same kind.
-#[test]
-fn a_list_parts_where_the_engine_closes_its_own() {
-    assert_eq!([(u32::MAX, 0x12), (0x12, 0x12), (0x12, 0x13), (0x13, u32::MAX)].map(|(now, kind)| hooks::is_another(now, kind)), [false, false, true, true]);
-    // With the title's compute off nothing is asked of the context.
-    assert!(!crate::engine::threads_async::kept() && !hooks::parts_for_good(0, 0x12));
-}

@@ -275,6 +275,9 @@ impl Distances {
 
 impl Drop for Generation {
     fn drop(&mut self) {
+        if super::super::crash::is_gone() {
+            return;
+        }
         let mut context = self.context as *mut c_void;
         // SAFETY: made by the library, and no list uses it any more.
         let said = unsafe { (self.library.destroy)(&mut context, std::ptr::null()) };
@@ -344,6 +347,7 @@ pub(in super::super) struct Work<'a> {
 
 impl Generation {
     pub(in super::super) fn new(device: &ID3D12Device, of: For, marks: u32) -> Result<Generation, String> {
+        super::super::crash::here()?;
         Generation::of(FSR.get().ok_or("AMD's library is not there")?, device, of, marks)
     }
 
@@ -434,6 +438,7 @@ impl Generation {
             part,
             frame,
         };
+        super::super::crash::here()?;
         // SAFETY: a context of the library's, a description that is there for the call.
         well("what is wanted of a picture", unsafe { (self.library.configure)(&mut context, &configure.header) })?;
         let [right, up, forward, at] = work.view.axes();

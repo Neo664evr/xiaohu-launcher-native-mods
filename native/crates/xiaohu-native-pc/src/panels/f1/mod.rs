@@ -12,7 +12,6 @@ pub(crate) mod base;
 mod bench_run;
 mod extra;
 mod file;
-mod fits;
 mod icons;
 mod keybinds;
 mod lighting;
@@ -35,7 +34,7 @@ use crate::settings;
 pub use extra::{by_menu, set_by_menu};
 pub(crate) use extra::set_by_rows;
 pub(crate) use bench_run::goes_on as benchmark_goes_on;
-pub(crate) use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, close_broken, from_pad, input_with_state, takes_text, typed};
+pub(crate) use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input_with_state, takes_text, typed};
 
 /// An option's value: one of its choices, or none, which is what it is by itself.
 type Pick = Option<usize>;
@@ -279,21 +278,9 @@ fn read_text(path: &Path) -> std::io::Result<String> {
     Ok(text.strip_prefix('\u{feff}').map_or(text.clone(), str::to_owned))
 }
 
-/// The menu's own file as key and value; empty where it cannot be read. (For a look at it. Who writes it asks [`menu_file`].)
+/// The menu's own file as key and value.
 fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
-    pairs(&read_text(&menu_path(settings)).unwrap_or_default())
-}
-
-/// The same; an error where there is one that cannot be read, also a second later: it must not be written over then.
-fn menu_file(settings: &Path) -> std::io::Result<std::collections::BTreeMap<String, String>> {
-    let path = menu_path(settings);
-    match xiaohu_native_core::Patience::of(std::time::Duration::from_secs(1)).with(|| read_text(&path)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-        read => read.map(|text| pairs(&text)),
-    }
-}
-
-fn pairs(text: &str) -> std::collections::BTreeMap<String, String> {
+    let text = read_text(&menu_path(settings)).unwrap_or_default();
     let pairs = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()));
     pairs.filter(|(k, v)| !k.is_empty() && !v.is_empty()).collect()
 }

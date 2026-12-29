@@ -180,10 +180,6 @@ mod focus {
     pub(super) const MADE_FOR: usize = 0xA4;
 }
 
-/// Whether the blur was last left out by us. The engine changes its way by itself from frame to frame (in scenes and menus it turns it off): it is put
-/// back only once, after we took it. (That it was put back in every frame is NOTICE#28's find.)
-static FOCUS_TAKEN: AtomicBool = AtomicBool::new(false);
-
 /// # Safety
 /// The engine keeps its object, or nothing, at `kept`; nobody else is at it.
 unsafe fn focus(kept: usize) {
@@ -194,14 +190,7 @@ unsafe fn focus(kept: usize) {
             return;
         }
         let way = (object + focus::WAY) as *mut u32;
-        let wanted = if left_out(FOCUS) {
-            FOCUS_TAKEN.store(true, Relaxed);
-            0
-        } else if FOCUS_TAKEN.swap(false, Relaxed) {
-            ((object + focus::MADE_FOR) as *const u32).read()
-        } else {
-            return;
-        };
+        let wanted = if left_out(FOCUS) { 0 } else { ((object + focus::MADE_FOR) as *const u32).read() };
         if way.read() != wanted {
             way.write(wanted);
         }
@@ -346,13 +335,6 @@ mod tests {
         assert_eq!(now(), 0);
         turn();
         assert_eq!(now(), 4);
-        // What the engine chooses itself stays, off or another way.
-        for way in [0, 2] {
-            // SAFETY: as above.
-            unsafe { ((kept + focus::WAY) as *mut u32).write(way) };
-            turn();
-            assert_eq!(now(), way);
-        }
         // There is none yet.
         // SAFETY: as above.
         unsafe { focus(&raw const *Box::new(0usize) as usize) };

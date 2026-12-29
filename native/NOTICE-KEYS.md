@@ -37,7 +37,6 @@ them. The order counts, the longer names stand first.
 | 25 | larp-rt-ultra | GPL-3.0 | larp-rt-ultra |
 | 26 | funk-larp | funkyraptorzz, GPL-3.0-or-later | funk-larp |
 | 27 | NEAT, by clemthohere, on 03 | github.com/clemthohere/NEAT-Xbox-compatibility-layer, GPL-3.0-or-later, with an attribution term (section 7(b)) for some of its files | clemthohere/neat-xbox-compatibility-layer;neat[- ]xbox[- ]compatibility[- ]layer |
-| 28 | Suspect | DKSus17/Suspect, 3.1.0, GPL-3.0-or-later | dksus17/suspect;suspect (?=classic\|native) |
 | 12 | vodka-rdna's pull requests | VGLALALA, GPL-3.0 | rdna #(?=118) |
 | 02 | larp by CNF and LarpCity | larpcity/larp, GPL-3.0-or-later | larpcity/larp;larpcity;larp |
 | 03 | Hustler | CoinTosser, git.gtahub.st/skodar/CoinTosser, GPL-3.0-or-later | hustler |

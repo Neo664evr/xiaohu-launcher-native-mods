@@ -19,14 +19,6 @@ unsafe impl Send for Kept {}
 
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
-/// All there are ([`super::takes`]).
-pub(super) fn takes() -> Vec<ID3D12Resource> {
-    let all = super::super::reset::at_once(&KEPT, |kept| {
-        kept.iter_mut().flat_map(|kept| kept.made.take().map(|m| m.1).into_iter().chain(kept.left.drain(..).map(|(_, old)| old))).flatten().collect::<Vec<_>>()
-    });
-    all.unwrap_or_default()
-}
-
 /// Records what makes the two of the engine's picture, and of its mask if it has one, all of which are at home, before and after.
 pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, color: Seen, mask: Option<Seen>, size: [u32; 2]) -> Result<[ID3D12Resource; 2], String> {
     let mut kept = held(&KEPT);

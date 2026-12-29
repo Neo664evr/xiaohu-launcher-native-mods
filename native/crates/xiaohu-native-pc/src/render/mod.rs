@@ -23,7 +23,6 @@ mod ahead;
 mod alike;
 mod antilag;
 mod asked;
-mod awake;
 mod arch;
 pub mod bindings;
 mod broken;
@@ -38,7 +37,6 @@ mod crash;
 pub(crate) mod crawl;
 pub(crate) use crash::after_loss as watch_the_card;
 pub(crate) mod cvv;
-mod drain;
 mod driver;
 mod driver_profile;
 pub(crate) mod created;
@@ -85,7 +83,6 @@ pub(crate) mod kept;
 pub(crate) mod labels;
 pub(crate) mod laid;
 mod lead;
-mod lead_depth;
 mod lend;
 pub(crate) mod light;
 mod layouts;
@@ -93,7 +90,6 @@ pub(crate) mod libraries;
 pub(crate) mod limit;
 pub(crate) mod mapper;
 mod meanwhile;
-mod meshtrim;
 mod met;
 mod ngx_memory;
 mod nvidia;
@@ -108,7 +104,6 @@ mod passes;
 pub mod pictures;
 mod porter;
 mod present;
-mod purpose;
 mod listing;
 mod looks;
 mod room_left;
@@ -123,10 +118,10 @@ pub(crate) mod programs;
 pub(crate) mod promise;
 pub(crate) mod rays;
 pub(crate) mod read_back;
+mod record;
+pub(crate) use record::{crashes as record_crash, ends as record_ends, ends_by_itself as record_ends_itself, ends_here as record_ends_here, flush as record_flush, settings as record_settings};
 pub(crate) mod recorder;
 mod rectangles;
-mod relative;
-mod reset;
 pub(crate) mod reflex;
 pub(crate) mod records;
 pub(crate) mod renewed;
@@ -168,6 +163,7 @@ mod barriers_cost;
 #[cfg(test)]
 mod indirect_cost;
 
+pub(crate) use broken::nothing_in_hand;
 pub(crate) use files::Landing;
 pub use prepare::{compile_everything, only_compiles};
 pub use start::{Places, install};
@@ -224,11 +220,6 @@ pub fn contact_sheet(path: &std::path::Path) {
 /// How many of the engine's pipelines are asked for and not made yet.
 pub fn pipelines_waiting() -> u64 {
     hooks::pipelines_waiting()
-}
-
-/// What was drawn with so far is written down when this comes back, or `most` is over; `last`: and nothing more is ([`ahead::written`]).
-pub(crate) fn drawn_is_written(most: std::time::Duration, last: bool) -> bool {
-    ahead::written(most, last)
 }
 
 /// Whether pipelines nobody wants any more stay ([`pipelines::all_stay`]).
@@ -325,7 +316,9 @@ pub(crate) fn card_name() -> Option<String> {
 
 /// How busy the card is, in percent, by its driver's word and by the time of our own lists ([`work`]).
 pub(crate) fn card_busy() -> Option<f32> {
-    work::busier(driver_profile::busy(), work::share())
+    // (NVIDIA's driver speaks of its own card, which may stand idle beside the one that draws.)
+    let said = if card::is_amds() { None } else { driver_profile::busy() };
+    work::busier(said, work::share())
 }
 
 /// Where so many bytes of the game's files go that somebody wants at this address.

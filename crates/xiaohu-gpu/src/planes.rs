@@ -917,19 +917,12 @@ fn maps_interface(
     !stretch && blend && !hud_layout && native == Some((size[0], size[1]))
 }
 
-/// The picture's size decides interface mapping, not the larger monitor-sized swap chain around
-/// it (cover mode or borderless match).
-fn interface_target_size(window: [u32; 2], picture: Option<[u32; 2]>) -> [u32; 2] {
-    picture.unwrap_or(window)
-}
-
 /// How many times larger the picture is than the title's 16:9 interface in it, `[across, down]`,
 /// where the interface is laid in the middle of a picture that is not 16:9 ([`interface_scales`]).
 /// `None`: the interface covers the picture.
 pub fn interface_shrink() -> Option<[f32; 2]> {
     let native = xiaohu_core::NATIVE_OUTPUT.get().copied();
-    let size = interface_target_size(crate::host::output_size()?, crate::host::picture_size());
-    shrink_for(size, native, stretch_requested())
+    shrink_for(crate::host::output_size()?, native, stretch_requested())
 }
 
 fn shrink_for(size: [u32; 2], native: Option<(u32, u32)>, stretch: bool) -> Option<[f32; 2]> {
@@ -993,23 +986,20 @@ pub(crate) fn laid_area(window: [u32; 2]) -> Option<[u32; 2]> {
         picture_viewport(window).map(|v| [v.Width as u32, v.Height as u32]),
         aspect_viewport(window).is_some(),
         xiaohu_core::NATIVE_OUTPUT.get().copied(),
-        crate::host::picture_size(),
     )
 }
 
 /// [`laid_area`] of a `picture` placed in the window, if it is. (In a window
-/// whose picture or buffer is at the native output's size the interface is mapped to its shape,
+/// of the native output's size the interface is mapped to the window's shape,
 /// [`maps_interface`]: with a place of its own in it, it would be twice.)
 fn area_for(
     window: [u32; 2],
     picture: Option<[u32; 2]>,
     letterboxed: bool,
     native: Option<(u32, u32)>,
-    picture_size: Option<[u32; 2]>,
 ) -> Option<[u32; 2]> {
-    let target = interface_target_size(window, picture_size);
     match picture {
-        Some(picture) => (native != Some((target[0], target[1]))).then_some(picture),
+        Some(picture) => (native != Some((window[0], window[1]))).then_some(picture),
         None => (!letterboxed).then_some(window),
     }
 }
@@ -1108,7 +1098,7 @@ fn record_plane(
             flags |= 4;
         }
         let window_viewport = if area_of.is_some() { None } else { present_viewport(size) };
-        let mapped = interface_target_size(area_of.unwrap_or(size), crate::host::picture_size());
+        let mapped = area_of.unwrap_or(size);
         let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -1375,16 +1365,13 @@ mod tests {
     fn planes_are_drawn_ahead_at_the_size_of_their_place_in_the_window() {
         let window = [3440, 1440];
         // The picture in the middle of a wider monitor: its own size.
-        assert_eq!(area_for(window, Some([2560, 1440]), false, Some((1920, 1080)), None), Some([2560, 1440]));
-        assert_eq!(area_for(window, Some([2560, 1440]), false, None, Some([1920, 1080])), Some([2560, 1440]));
+        assert_eq!(area_for(window, Some([2560, 1440]), false, Some((1920, 1080))), Some([2560, 1440]));
+        assert_eq!(area_for(window, Some([2560, 1440]), false, None), Some([2560, 1440]));
         // A picture that fills the window.
-        assert_eq!(area_for([1920, 1080], None, false, Some((1920, 1080)), None), Some([1920, 1080]));
+        assert_eq!(area_for([1920, 1080], None, false, Some((1920, 1080))), Some([1920, 1080]));
         // Mapped to a window of the native output's size, or letterboxed.
-        assert_eq!(area_for(window, Some([2560, 1440]), false, Some((3440, 1440)), None), None);
-        assert_eq!(area_for([3840, 1600], Some([3793, 1600]), false, Some((2560, 1080)), Some([2560, 1080])), None);
-        assert_eq!(area_for(window, None, true, None, None), None);
-        // Smaller 21:9 picture in a 21:9 monitor scales to fill without four-sided boxing.
-        assert!(fitted_viewport_for(window, [2560, 1080]).is_none());
+        assert_eq!(area_for(window, Some([2560, 1440]), false, Some((3440, 1440))), None);
+        assert_eq!(area_for(window, None, true, None), None);
         // Drawn ahead at the whole native output, the picture of the interface
         // is not mapped a second time.
         for size in [[1920, 1080], [1366, 768], [1920, 1200], [3440, 1440], [2560, 1440]] {
@@ -1415,12 +1402,6 @@ mod tests {
         assert!(!maps_interface(true, true, native, [5120, 1440], false));
         assert!(!maps_interface(true, false, None, [5120, 1440], false));
         assert!(!maps_interface(true, false, native, [3440, 1440], false));
-        // Picture size overrides a larger cover/borderless-match swap chain.
-        let pic = interface_target_size([3440, 1440], Some([2560, 1080]));
-        assert_eq!(pic, [2560, 1080]);
-        assert!(maps_interface(true, false, Some((2560, 1080)), pic, false));
-        let [u, v] = shrink_for(pic, Some((2560, 1080)), false).unwrap();
-        assert!((u - 4.0 / 3.0).abs() < 1e-5 && v == 1.0);
     }
 
     #[test]

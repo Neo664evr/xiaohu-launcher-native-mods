@@ -15,7 +15,6 @@ pub fn ends(why: &str) -> ! {
         end(why);
     }
     tracing::error!("{why}");
-    crate::logging::written();
     std::process::abort()
 }
 

@@ -5,14 +5,12 @@
 //! * [`classic`]: what a player set in Classic, in Native's words.
 //! * [`broken`]: the end when something of ours cannot go on.
 //! * [`config`]: where the user's files live (never inside the repository).
-//! * [`few`]: what a PC with few cores does otherwise.
 //! * [`i18n`]: Xiaohu Native's texts in the player's language (`locales/` of the repository).
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 //! * [`patience`]: files somebody else has open for a moment.
 //! * [`processors`]: how many of them this process may use.
-//! * [`refused`]: memory for our own code that Windows has none for at the moment.
 //! * [`text`]: text files players write in.
 //! * [`whole`]: files that are there as they were or as they are to be, whatever happens.
 
@@ -21,7 +19,6 @@ pub mod awake;
 pub mod classic;
 pub mod broken;
 pub mod config;
-pub mod few;
 pub mod i18n;
 mod log_behind;
 pub mod logging;
@@ -31,7 +28,6 @@ pub mod pad;
 pub mod patience;
 pub mod policy;
 pub mod processors;
-pub mod refused;
 pub mod switch;
 pub mod text;
 pub mod whole;

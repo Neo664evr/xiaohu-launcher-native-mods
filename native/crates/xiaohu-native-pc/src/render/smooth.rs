@@ -14,11 +14,6 @@ use super::textures::Tex;
 mod fog;
 mod water;
 
-/// All pictures of ours here, for [`super::reset`]: the next frame has them made anew.
-pub(super) fn takes() -> Vec<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
-    [fog::takes(), water::takes()].concat()
-}
-
 static FOG: AtomicBool = AtomicBool::new(false);
 static WATER: AtomicBool = AtomicBool::new(false);
 

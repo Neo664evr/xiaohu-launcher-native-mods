@@ -384,11 +384,8 @@ extern "system" fn before(first: usize, which: u32, second: usize, third: u64) {
     }
     with(first.wrapping_sub(p.back), p.compute, p.name, |r| {
         // (2 and 4: the engine's list is closed for another one in the same segment, to sort its work by what it is for, or gets a word written that says
-        // how far the card came. Nobody waits for either, and an end of ours costs a barrier for everything, twice. With the title's compute on queues of its
-        // own somebody does wait for the first: [`parts_for_good`].)
-        // (With those queues the word may be what one of them goes on with: our work has to stand in front of it.)
-        let waited_for = if which == 4 { crate::engine::threads_async::kept() } else { which == 2 && parts_for_good(first, second as u32) };
-        if matches!(which, 2 | 4) && !waited_for {
+        // how far the card came. Nobody waits for either, and an end of ours costs a barrier for everything, twice.)
+        if matches!(which, 2 | 4) {
             // SAFETY: a call of the engine's with a context this thread has.
             unsafe { r.goes_on(which == 2) };
         } else {
@@ -411,21 +408,6 @@ extern "system" fn before(first: usize, which: u32, second: usize, third: u64) {
             }
         });
     }
-}
-
-/// The engine's list of context `ctx` is closed here for one of another kind (`kind`), and the title's compute has queues of its own. What the queues wait for of
-/// each other is put between lists by their kind, long after they are recorded. A list of ours that went on over that place would run whole behind it, with
-/// what was drawn in front of it: whoever waits for that has a texture nobody has drawn into yet.
-pub(super) fn parts_for_good(ctx: usize, kind: u32) -> bool {
-    /// In a context: the kind of its list (none: it has not been said).
-    const KIND: usize = 8;
-    // SAFETY: a context of the engine's, which this thread has: +0x50403a0 compares the same.
-    crate::engine::threads_async::kept() && is_another(unsafe { get(ctx + KIND) }, kind)
-}
-
-/// As the engine has it: a list whose kind nobody has said yet goes on as one of the first that is said.
-pub(super) fn is_another(now: u32, kind: u32) -> bool {
-    now != u32::MAX && now != kind
 }
 
 /// For [`labels`]: a wait, or a write behind the work.
@@ -555,11 +537,8 @@ slots! { O_VERTICES_DENTED O_VERTICES_EDITED O_VERTICES_MIXED }
 fn takes(b: usize, back: usize) {
     listening("a list to come", |s| {
         if let Some(c) = s.context(b - back) {
-            // SAFETY: a block of a context of the engine's, which this thread has; the engine's image, which has its allocators by now.
-            unsafe {
-                c.object.takes(b);
-                s.left.takes(b, back == COMPUTE_BLOCK);
-            }
+            // SAFETY: a block of a context of the engine's, which this thread has.
+            unsafe { c.object.takes(b) };
         }
     });
 }
@@ -1036,11 +1015,10 @@ extern "system" fn frame_ends() -> u64 {
             }
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
-        // (Where that waits for room, the wait counts as this thread's for who says when a tick begins, below: a frame that is built meanwhile lies there until
-        // this thread has it, and its tick could have begun later by as much. Told before it, the wait would be part of a tick's way, and ticks came sooner.)
         s.r.frame();
         super::frames::ends(s.r.counts.draws.load(Relaxed));
         super::many::OURS.frame(s.r.counts.dispatches.load(Relaxed));
+        super::record::frame();
         super::lead::ended();
         s.r.views.settle();
         // SAFETY: the engine's image, with its pool, and records it gave back.
@@ -1053,7 +1031,9 @@ extern "system" fn frame_ends() -> u64 {
         }
         // SAFETY: the engine's image, which is past the end of a frame.
         unsafe { s.left.look() };
-        clock::frame().into_iter().flatten().for_each(|line| tracing::info!("PC renderer: {line}"));
+        if let Some(line) = clock::frame() {
+            tracing::info!("PC renderer: {line}");
+        }
         super::work::frame();
         super::alike::frame(&s.r.space);
         s.forgotten();
@@ -1077,7 +1057,6 @@ impl State {
         all.extend(unsafe { self.left.limits() }.into_iter().flatten());
         all.push(self.given_back.limit());
         counts.push(("single_views_early", self.given_back.early()));
-        counts.extend(self.left.counts());
         if let Some([full, named]) = crate::engine::object_room::full() {
             let limit = |name, (now, most, of): (u32, u32, u32)| Limit::new(name, now.into(), most.into(), of.into());
             all.extend([limit("world_objects", full), limit("named_things", named)]);
@@ -1113,33 +1092,13 @@ impl State {
     }
 
     fn say(&self) {
-        let mut at = Instant::now();
-        let mut stood = |of: &str| {
-            stood_for(of, at.elapsed());
-            at = Instant::now();
-        };
         let contexts = self.contexts.read().unwrap_or_else(|e| e.into_inner()).len();
         let r = &self.r;
-        // (Those of the screen and of the files' textures ask for locks that are held for long: [`others_lines`].)
-        let first: [(&str, &dyn Fn() -> String); 10] = [
-            ("the renderer", &|| r.line()),
-            ("what is kept of draws", &|| r.kept.line()),
-            ("memory", &|| r.space.line()),
-            ("textures", &|| r.textures.line()),
-            ("views", &|| r.views.line()),
-            ("pipelines", &|| r.programs.line()),
-            ("rays", &|| r.rays.line()),
-            ("buffers", &|| self.buffers.line()),
-            ("the queues", &|| self.lists.line()),
-            ("what was given back", &|| self.given_back.line()),
-        ];
-        for (of, line) in first {
-            tracing::info!("PC renderer: {}", line());
-            stood(of);
+        for line in [r.line(), r.kept.line(), r.space.line(), r.textures.line(), r.views.line(), r.programs.line(), r.rays.line(), self.buffers.line(), self.lists.line(), self.screen.line(), self.given_back.line(), r.views.files.line()] {
+            tracing::info!("PC renderer: {line}");
         }
         tracing::info!("PC renderer: lists: {}", super::scribe::line());
         tracing::info!("PC renderer: buffers: {}", super::porter::line());
-        stood("the threads beside the recording");
         // SAFETY: the engine's image.
         unsafe {
             tracing::info!("PC renderer: {}", self.pool.line(self.base));
@@ -1148,19 +1107,18 @@ impl State {
             tracing::info!("PC renderer: {}", self.stock.line());
             tracing::info!("PC renderer: {}", self.turns.line());
         }
-        stood("the engine's pools");
         if let Some(line) = super::nvidia::line() {
             tracing::info!("PC renderer: {line}");
         }
-        others_say();
-        stood("the driver");
+        for line in [crate::system::line(), crate::system::others(), crate::engine::order::line(), crate::engine::ray_ahead::line(), crate::engine::object_room::line(), super::reflex::line(), super::lead::line(), super::hold::line(), super::tick::line(), super::warp::line(), super::streamline::line()].into_iter().flatten().chain(crate::engine::jobs::lines()).chain(crate::engine::parts::lines()) {
+            tracing::info!("{line}");
+        }
         if let Some(line) = super::work::line() {
             tracing::info!("PC renderer: {line}");
         }
         if let Some(clock) = clock::running().filter(|_| clock::wanted() > 0) {
-            clock.lines().into_iter().for_each(|line| tracing::info!("PC renderer: {line}"));
+            tracing::info!("PC renderer: {}", clock.line());
         }
-        stood("the card's clock");
         if let Some(c) = self.r.space.cached().filter(|c| c.watched()) {
             let last = std::mem::take(&mut *self.unsaid.lock().unwrap_or_else(|e| e.into_inner()));
             tracing::info!("PC renderer: when the frame heaps last turned, the engine had not said it is done with {last}");
@@ -1172,80 +1130,9 @@ impl State {
         if let Some(who) = xiaohu_native_loader::take_back_the_reports() {
             tracing::info!("crashes were reported to {who}: they are written to crashes.log again");
         }
-        stood("libraries of others");
         let panics = self.panics.load(Relaxed);
         tracing::info!("PC renderer: {}; {contexts} contexts, {panics} panics; {}", self.frame_end.line(), r.ends.line());
     }
-}
-
-/// What everybody else has to say in the regular report, on a thread of its own: some of it asks for locks others hold, and with a busy disk the thread that ends
-/// the frames stood 510 ms in the middle of it (28 Dec 2026; for which of them nobody knows, so what takes long is named from now on). Where that thread is not
-/// through with the last report yet, this one is left out.
-fn others_say() {
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    static ASKS: OnceLock<Option<SyncSender<()>>> = OnceLock::new();
-    static AT_IT: AtomicBool = AtomicBool::new(false);
-    let asks = ASKS.get_or_init(|| {
-        let (asks, asked) = sync_channel(1);
-        let says = move || {
-            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
-            // (It has locks the game's threads want, each for a moment: on a full processor it must not lose its turn with one of them.)
-            // SAFETY: a plain call on the thread itself.
-            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
-            for () in asked {
-                // (An error in one of them costs one report, as it did in the frame.)
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(others_lines)).is_err() {
-                    tracing::warn!("PC renderer: a panic in the regular report; the next one comes as usual");
-                }
-                AT_IT.store(false, Release);
-            }
-        };
-        std::thread::Builder::new().name("pc-report".into()).spawn(says).ok().map(|_| asks)
-    });
-    match asks {
-        Some(asks) => {
-            if !AT_IT.swap(true, Acquire) && asks.try_send(()).is_err() {
-                AT_IT.store(false, Release);
-            }
-        }
-        None => others_lines(),
-    }
-}
-
-/// Names what the regular report took long for.
-fn stood_for(of: &str, took: Duration) {
-    const LONG: Duration = Duration::from_millis(20);
-    if took >= LONG {
-        tracing::info!("the report: it stood {:.0} ms for what there is to say of {of}", took.as_secs_f64() * 1000.0);
-    }
-}
-
-fn others_lines() {
-    let one: [(&str, fn() -> Option<String>); 13] = [
-        ("the screen", || STATE.get().map(|s| format!("PC renderer: {}", s.screen.line()))),
-        ("the files' textures", || STATE.get().map(|s| format!("PC renderer: {}", s.r.views.files.line()))),
-        ("memory and files", crate::system::line),
-        ("sound", crate::system::others),
-        ("recording", crate::engine::order::line),
-        ("rays ahead", crate::engine::ray_ahead::line),
-        ("the world's objects", crate::engine::object_room::line),
-        ("Reflex", super::reflex::line),
-        ("the lead", super::lead::line),
-        ("the hold", super::hold::line),
-        ("the engine's thread", super::tick::line),
-        ("Frame Warp", super::warp::line),
-        ("Streamline", super::streamline::line),
-    ];
-    let several: [(&str, fn() -> Vec<String>); 2] = [("jobs", crate::engine::jobs::lines), ("parts", crate::engine::parts::lines)];
-    let says = |of: &str, lines: &dyn Fn() -> Vec<String>| {
-        let began = std::time::Instant::now();
-        let lines = lines();
-        let took = began.elapsed();
-        lines.iter().for_each(|line| tracing::info!("{line}"));
-        stood_for(of, took);
-    };
-    one.iter().for_each(|(of, line)| says(of, &|| line().into_iter().collect()));
-    several.iter().for_each(|(of, lines)| says(of, &|| lines()));
 }
 
 /// Functions of the engine's: where, how it begins, what stands in its place, where the way to it as it was is kept.

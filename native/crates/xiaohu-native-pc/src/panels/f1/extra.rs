@@ -693,19 +693,6 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("0", "menu.choice.off"), ("60", "look.pause_idle.60"), ("300", "look.pause_idle.300")],
         first: Some("XIAOHU_NATIVE_PAUSE_IDLE_SECS"),
     },
-    // Fewer frames while another window is in front (`crate::render::frames`), and one more key for this menu (`crate::panels`): both at once.
-    Start {
-        key: "background_fps",
-        store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("60", "60 FPS"), ("30", "30 FPS"), ("15", "15 FPS")],
-        first: Some("XIAOHU_NATIVE_BACKGROUND_FPS"),
-    },
-    Start {
-        key: "menu_key",
-        store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("insert", "Insert"), ("home", "Home"), ("end", "End"), ("f11", "F11")],
-        first: Some("XIAOHU_NATIVE_MENU_KEY"),
-    },
     Start { key: "skip_start", store: Store::Menu, values: OFF_ON, first: Some("XIAOHU_NATIVE_SKIP_START") },
     Start {
         key: "dsp_gain",
@@ -1185,8 +1172,6 @@ pub(super) const LIVE_ROWS: &[&str] = &[
     "pace",
     "screenshot_folder",
     "pause_idle",
-    "background_fps",
-    "menu_key",
     "skip_start",
     "keep_awake",
     "dark_title",

@@ -174,9 +174,6 @@ pub struct Question {
     pub no: String,
 }
 
-/// Before a note that warns: it stands in orange, before the help.
-pub const WARNS: &str = "!\t";
-
 /// What the box shows.
 #[allow(dead_code, reason = "some of it was for another look")]
 #[derive(Clone, Debug, PartialEq)]

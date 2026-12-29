@@ -42,8 +42,6 @@ static BEFORE: Mutex<Option<RECT>> = Mutex::new(None);
 /// Since when it is put away; none: it is not.
 static AWAY: Mutex<Option<Instant>> = Mutex::new(None);
 static IS_AWAY: AtomicBool = AtomicBool::new(false);
-/// Another window is in front.
-static BEHIND: AtomicBool = AtomicBool::new(false);
 
 const ORDINARY: u32 = WS_OVERLAPPEDWINDOW;
 const BARE: u32 = WS_POPUP;
@@ -136,11 +134,6 @@ fn screens_changed() {
 /// The window has been put away for longer than that.
 pub(crate) fn put_away(longer_than: Duration) -> bool {
     IS_AWAY.load(Acquire) && lock(&AWAY).is_some_and(|since| since.elapsed() >= longer_than)
-}
-
-/// Whether another window is in front of the game's, as Windows said last. (Not before it said so for the first time.)
-pub(crate) fn is_behind() -> bool {
-    BEHIND.load(Acquire)
 }
 
 /// Gives a window of this thread the input method or takes it away. With it every letter comes as "in the making" and not as its key, and its list
@@ -409,8 +402,6 @@ extern "system" fn create(
         WHOLE.store(whole, Release);
         *lock(&SCREEN) = its_screen(window);
         WINDOW.store(window as isize, Release);
-        // SAFETY: a plain query.
-        BEHIND.store(unsafe { GetForegroundWindow() } != window, Release);
         super::comfort::dress(window);
         super::iconed(window);
         input_method(window, false);
@@ -427,9 +418,6 @@ extern "system" fn show(window: HWND, _how: i32) -> i32 {
     unsafe {
         let was = ShowWindow(window, SW_SHOW);
         SetForegroundWindow(window);
-        if ours() == Some(window) {
-            BEHIND.store(GetForegroundWindow() != window, Release);
-        }
         crate::panels::waiting::over();
         was
     }
@@ -439,9 +427,6 @@ extern "system" fn show(window: HWND, _how: i32) -> i32 {
 extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let answer = if ours() == Some(window) {
         super::access_keys::message(window, message, wparam);
-        if let Some(front) = super::access_keys::says(message, wparam) {
-            BEHIND.store(!front, Release);
-        }
         looked_at(window, message, wparam, lparam)
     } else {
         None

@@ -19,10 +19,6 @@
 //! Whoever records a long job goes before the engine's other threads as long as it does ([`raise`]): the engine's workers stand above its recording
 //! threads, and pushed the lighting's off its processor twelve times a frame.
 //!
-//! `XIAOHU_NATIVE_PC_SHORT_JOBS_FIRST=1` (off): so does whoever records a short one, for the card gets its list no sooner than those before it. (By another
-//! project's word the slowest hundredth of the input's delay was 2 to 7 ms shorter so, in three pairs of flights through the city on 12 threads. Not measured
-//! here.) It never stands as high as a long one: with 12 fast processors or fewer it goes no higher than the engine's workers do there.
-//!
 //! `XIAOHU_NATIVE_PC_JOB_ORDER=0` leaves all of it as the engine has it. What was measured is in the log either way.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -31,7 +27,7 @@ use std::time::Instant;
 
 use xiaohu_native_game::hooks::{Hooks, PhaseRing};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL,
+    GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL,
 };
 
 /// The engine numbers its kinds of jobs; there are fewer than so many. And no more than so many wait at once.
@@ -195,18 +191,9 @@ fn rank_with(fast: usize) -> THREAD_PRIORITY {
     if fast > 12 { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_HIGHEST }
 }
 
-/// The rank of whoever records a short job, where that of a long one is `long`: below it.
-fn rank_of_short(long: THREAD_PRIORITY) -> THREAD_PRIORITY {
-    if long == THREAD_PRIORITY_TIME_CRITICAL { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL }
-}
-
-fn short_ones_too() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_PC_SHORT_JOBS_FIRST"))
-}
-
-/// The calling thread has this rank from now on, unless it stands higher. What it was before, if it has to be put back.
-fn raise(rank: THREAD_PRIORITY) -> Option<i32> {
+/// The calling thread goes before the engine's others from now on. What it was before, if it has to be put back.
+fn raise() -> Option<i32> {
+    let rank = above_the_rest();
     // SAFETY: the calling thread's own.
     unsafe {
         let me = GetCurrentThread();
@@ -309,12 +296,7 @@ impl State {
         let began = self.now();
         kind.ready.store(ready_at(kind.ready.load(Relaxed), kind.taken.load(Relaxed), began), Relaxed);
         kind.begins.store(average(kind.begins.load(Relaxed), began.max(1)), Relaxed);
-        let own = match kind.takes.load(Relaxed) >= LONG {
-            _ if !self.on => None,
-            true => raise(above_the_rest()),
-            false if short_ones_too() => raise(rank_of_short(above_the_rest())),
-            false => None,
-        };
+        let own = if self.on && kind.takes.load(Relaxed) >= LONG { raise() } else { None };
         TAKES.set(kind.takes.load(Relaxed));
         let answer = f();
         TAKES.set(0);
@@ -636,8 +618,6 @@ mod tests {
         assert!(ring.state.record(Took { kind: 1, ahead: false }, rank) > own);
         assert_eq!(rank(), own);
         assert_eq!(ring.state.record(Took { kind: 2, ahead: false }, rank), own);
-        // A short one, where it is to go first too, never stands as high as a long one.
-        assert!([8, 12, 13, 16].map(rank_with).iter().all(|&long| rank_of_short(long).0 < long.0 && rank_of_short(long).0 > 0));
         let off = Ring::new(0, false);
         off.takes(&[(1, LONG)]);
         assert_eq!(off.state.record(Took { kind: 1, ahead: false }, rank), own);

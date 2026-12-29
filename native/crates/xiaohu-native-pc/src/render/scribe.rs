@@ -161,7 +161,7 @@ pub(super) fn line() -> String {
 /// A desk for a list that begins, if the job this thread records is a long one and a scribe is free. It is this recorder's until [`Desk::done`].
 pub(super) fn take(list: &Api) -> Option<&'static Desk> {
     DESKS.get()?;
-    if order::takes() < LONG || !SCRIBE.works() || clock::running().is_some() || crash::on() || listing::on() {
+    if order::takes() < LONG || !SCRIBE.works() || clock::running().is_some() || crash::by_windows() || listing::on() {
         return None;
     }
     some(list)
@@ -423,6 +423,29 @@ plain! {
     begin_query make_begin_query = base__.base__.base__.base__.base__.base__.base__.BeginQuery(heap: *mut c_void, kind: D3D12_QUERY_TYPE, n: u32);
     end_query make_end_query = base__.base__.base__.base__.base__.base__.base__.EndQuery(heap: *mut c_void, kind: D3D12_QUERY_TYPE, n: u32);
     copy_structure make_copy_structure = base__.base__.base__.CopyRaytracingAccelerationStructure(to: u64, from: u64, how: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE);
+}
+
+/// Two numbers of a mark, and how each is written.
+type Marks = ([D3D12_WRITEBUFFERIMMEDIATE_PARAMETER; 2], [D3D12_WRITEBUFFERIMMEDIATE_MODE; 2]);
+
+/// Marks for a card that is lost ([`super::crash`]): numbers the card writes when it is so far, two at a time.
+unsafe extern "system" fn write_now(this: This, count: u32, what: *const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER, how: *const D3D12_WRITEBUFFERIMMEDIATE_MODE) {
+    // SAFETY: the recorder's thread, by its own list; the API's caller has both arrays there, the second one if it wants to.
+    unsafe {
+        let how = things(how, count);
+        for (n, some) in things(what, count).chunks(2).enumerate() {
+            let one = |i: usize| (some.get(i).copied().unwrap_or_default(), how.get(2 * n + i).copied().unwrap_or(D3D12_WRITEBUFFERIMMEDIATE_MODE_DEFAULT));
+            let (a, b) = (one(0), one(1));
+            desk(this).write::<Marks, u32>(make_write_now, ([a.0, b.0], [a.1, b.1]), &[0; 2][..some.len()]);
+        }
+    }
+}
+unsafe fn make_write_now(at: *const u64, count: u32, list: This) {
+    // SAFETY: what the function above wrote: as many as there are things behind it.
+    unsafe {
+        let (what, how) = at.cast::<Marks>().read();
+        (of(list).base__.base__.base__.base__.base__.WriteBufferImmediate)(list, count, what.as_ptr(), how.as_ptr())
+    }
 }
 
 /// `count` things at `at`; none where there is nothing.
@@ -740,6 +763,7 @@ fn table() -> &'static Table {
         t.base__.DispatchMesh = draw_mesh;
         t.base__.base__.base__.BuildRaytracingAccelerationStructure = build;
         t.base__.base__.base__.CopyRaytracingAccelerationStructure = copy_structure;
+        t.base__.base__.base__.base__.base__.WriteBufferImmediate = write_now;
         t.base__.base__.base__.base__.base__.base__.OMSetDepthBounds = set_depth_bounds;
         let first = &mut first!(t);
         let unknown = &mut first.base__.base__.base__.base__;

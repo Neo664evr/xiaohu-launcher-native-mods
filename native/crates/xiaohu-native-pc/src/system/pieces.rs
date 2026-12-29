@@ -9,7 +9,6 @@
 //! So a piece is opened by its address when it is new. Before anybody has it, there is nothing in it to lose.
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -70,43 +69,12 @@ pub(super) fn fill(at: usize, bytes: usize) -> bool {
     true
 }
 
-/// How many bytes of pieces stay in reach of an AMD card from when they are new: `XIAOHU_NATIVE_PC_PIECES_STAY`, MiB, `1` for all; unset or `0` none, and
-/// none on any other card. An RX 6700 XT was lost reading a piece that was put away and never shown; what stays reads as what is there. It is held in the
-/// PC's memory for good, some 1.8 GB of it if all stay. (From NOTICE#03, a request by LFreitag to its fork for AMD's cards; by way of NOTICE#28.)
-fn stay_for(radeon: bool, asked: Option<&str>) -> u64 {
-    match asked.and_then(|a| a.trim().parse::<u64>().ok()).filter(|_| radeon) {
-        Some(1) => u64::MAX,
-        Some(mib) => mib.saturating_mul(1 << 20),
-        None => 0,
-    }
-}
-
-/// What [`stay_for`] said.
-static MOST: AtomicU64 = AtomicU64::new(0);
-
-/// For the pieces from here on: whether the card is one of AMD's.
-pub(crate) fn may_stay(radeon: bool) {
-    let most = stay_for(radeon, std::env::var("XIAOHU_NATIVE_PC_PIECES_STAY").ok().as_deref());
-    if most != 0 {
-        tracing::info!("memory: {} of the game's stay in reach of the card from when they are new (XIAOHU_NATIVE_PC_PIECES_STAY)", if most == u64::MAX { "all pieces".to_owned() } else { format!("up to {} MiB", most >> 20) });
-    }
-    MOST.store(most, Relaxed);
-}
-
-/// Whether a new piece stays; it is counted then.
-fn stays(kept: &AtomicU64, most: u64, bytes: usize) -> bool {
-    most != 0 && kept.fetch_update(Relaxed, Relaxed, |kept| kept.checked_add(bytes as u64).filter(|&all| all <= most)).is_ok()
-}
-
 fn opened(card: &ID3D12Device13, at: usize, bytes: usize) -> windows::core::Result<ID3D12Heap> {
     // SAFETY: memory of ours that nobody else knows of yet.
     unsafe {
         let heap: ID3D12Heap = card.OpenExistingHeapFromAddress1(at as *const c_void, bytes)?;
         // (Much of it the card is never shown: until it is, Windows may do with the pages as with any other. See `render::space`.)
-        static KEPT: AtomicU64 = AtomicU64::new(0);
-        if !stays(&KEPT, MOST.load(Relaxed), bytes) {
-            card.Evict(&[Some(heap.cast::<ID3D12Pageable>()?)])?;
-        }
+        card.Evict(&[Some(heap.cast::<ID3D12Pageable>()?)])?;
         Ok(heap)
     }
 }
@@ -114,16 +82,6 @@ fn opened(card: &ID3D12Device13, at: usize, bytes: usize) -> windows::core::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pieces_stay_on_a_radeon_that_is_asked_to_keep_them() {
-        assert_eq!([None, Some("0"), Some("x"), Some("3072"), Some(" 1 ")].map(|asked| stay_for(true, asked)), [0, 0, 0, 3 << 30, u64::MAX]);
-        assert_eq!([None, Some("3072"), Some("1")].map(|asked| stay_for(false, asked)), [0; 3]);
-        // As many as there is room for, and a smaller one still after one that was too large.
-        let kept = AtomicU64::new(0);
-        assert_eq!([60, 50, 40, 1].map(|bytes| stays(&kept, 100, bytes)), [true, false, true, false]);
-        assert!(!stays(&AtomicU64::new(0), 0, 0) && stays(&kept, u64::MAX, 1 << 40));
-    }
 
     #[test]
     fn an_address_leads_to_its_piece() {

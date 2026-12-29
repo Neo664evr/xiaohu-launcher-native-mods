@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, TryLockError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use xiaohu_native_formats::texture::Layout;
@@ -33,8 +33,6 @@ use super::handles::{self, Content, CpuImage, HANDLE, Kind, Loaded, Range};
 use super::host_cache;
 use super::lend::Ranks;
 use super::promise;
-use super::slow::{self, On};
-use super::strayed::Back;
 
 /// Whether the engine has a handle where it had an address.
 pub(crate) use super::handles::is_handle;
@@ -62,25 +60,8 @@ const ROUND_BYTES: u64 = 8 << 20;
 const ALONE: u64 = 600;
 /// How much VRAM is left free for a texture that is being copied into its RAM snapshot while new textures arrive.
 const CAPTURE_HEADROOM: u64 = 128 << 20;
-/// How often memory of snapshots nobody has any more is given back, and for how many textures at once room is made ([`Files::work_keeps`]).
-const ASIDE_TIDY: Duration = Duration::from_millis(250);
-const ASIDE_MANY: usize = 64;
 /// How many bytes of textures leaving VRAM may wait in VRAM for their snapshot copy at the same time.
 const CAPTURE_PENDING_MAX: u64 = 256 << 20;
-
-/// As [`lock`]; a wait for who has it is one a long frame's line tells of.
-fn lock_timed<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    match m.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(TryLockError::WouldBlock) => {
-            let began = Instant::now();
-            let guard = lock(m);
-            slow::spent(On::Books, began.elapsed());
-            guard
-        }
-    }
-}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -605,7 +586,6 @@ impl Store {
             self.kept_bytes -= s.bytes;
         }
         s.users += 1;
-        s.tex.is_kept(false);
         Some(s.tex.clone())
     }
 
@@ -660,7 +640,6 @@ impl Store {
         }
         self.kept.insert(self.times, name);
         self.kept_bytes += bytes;
-        tex.is_kept(true);
     }
 
     /// Lets go of those nobody has, but for so many bytes. The textures that left VRAM.
@@ -966,8 +945,6 @@ pub(crate) struct Files {
     /// Goes up with every texture the card is through with.
     done: (Mutex<u64>, Condvar),
     loads: (Mutex<VecDeque<Load>>, Condvar),
-    /// Textures that left VRAM and are to be kept in RAM ([`Files::work_keeps`]).
-    asides: (Mutex<VecDeque<Aside>>, Condvar),
     /// The threads that bring textures ([`Files::work`], [`Files::work_loads`]).
     ranks: Ranks,
     staged: AtomicUsize,
@@ -975,8 +952,6 @@ pub(crate) struct Files {
     round: Mutex<(Instant, usize)>,
     frame: AtomicU64,
     host_limit: AtomicU64,
-    /// Free bytes wanted while generated pictures wait to come back (0: usual reserve).
-    want_free: AtomicU64,
     counts: Counts,
     odd: Mutex<BTreeMap<&'static str, u64>>,
 }
@@ -1044,17 +1019,6 @@ fn shown(tex: &Arc<Tex>, words: Option<&[u32; 10]>) -> Option<FileTexture> {
     Some(FileTexture { words: tex.view(words)?, there: tex.there()? })
 }
 
-/// A texture that left VRAM, for which a snapshot in RAM is to be made.
-pub(super) struct Aside {
-    name: Name,
-    key: Key,
-    tex: Arc<Tex>,
-    /// Its bytes in VRAM. They count in [`Counts::capture_bytes`] from the moment it waits, which is also what limits how many may.
-    held: u64,
-    /// When it left.
-    tick: u64,
-}
-
 /// A view asks for finer levels than the texture has.
 fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
     words.map_or(0, |w| w[4]) < tex.held
@@ -1069,17 +1033,6 @@ impl Files {
     /// Of that, textures nobody has any more, which stay while there is room ([`Files::trim`]).
     pub(super) fn kept_for_later(&self) -> u64 {
         self.books().store.kept_bytes
-    }
-
-    /// Leaves at least `bytes` free on the card if textures kept for later can give way (0: back to the usual reserve).
-    pub(super) fn want_free(&self, bytes: u64) {
-        let prev = self.want_free.swap(bytes, Relaxed);
-        if prev != bytes {
-            self.card.set_want_free(bytes);
-            if bytes > prev {
-                self.card.wake();
-            }
-        }
     }
 
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
@@ -1100,13 +1053,11 @@ impl Files {
             tell: OnceLock::new(),
             done: Default::default(),
             loads: Default::default(),
-            asides: Default::default(),
             ranks: Ranks::default(),
             staged: AtomicUsize::new(0),
             round: Mutex::new((Instant::now(), 0)),
             frame: AtomicU64::new(0),
             host_limit: AtomicU64::new(host_limit),
-            want_free: AtomicU64::new(0),
             counts: Counts::default(),
             odd: Mutex::default(),
         }))
@@ -1133,6 +1084,7 @@ impl Files {
             }
             drop(books);
             drop(released);
+            self.card.snapshot_trim();
         } else {
             self.counts.host_errors.fetch_add(1, Relaxed);
             host_cache::failed();
@@ -1151,7 +1103,7 @@ impl Files {
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
-        lock_timed(&self.books)
+        lock(&self.books)
     }
 
     /// Counts something that should not be, and says the first of its kind whole.
@@ -1713,11 +1665,6 @@ impl Files {
         self.done.1.notify_all();
     }
 
-    /// How much of the heaps on the card has nothing in view and something in view ([`files_card::Card::by_rank`](super::files_card)).
-    pub(super) fn by_rank(&self) -> [u64; 2] {
-        self.card.by_rank()
-    }
-
     /// Sends textures to the card and shows them when they are there, until the process ends.
     pub(crate) fn work(&self) {
         self.ranks.join();
@@ -1758,9 +1705,6 @@ impl Files {
             let Some(l) = lock(&self.loads.0).pop_front() else { break };
             self.lay(&l);
         }
-        let asides = std::mem::take(&mut *lock(&self.asides.0));
-        asides.into_iter().filter_map(|a| self.set_aside(a)).for_each(|c| self.card.send_capture(c));
-        self.card.snapshot_trim();
         let mut worker = Worker::default();
         loop {
             worker.turn(&self.card, &mut |d| self.done(d));
@@ -1815,10 +1759,8 @@ impl Files {
     /// Textures nobody shows go when the card has no room for them, or Windows hardly any memory left to promise: what lies on the card counts there too.
     fn trim(&self) {
         let budget = self.card.budget();
-        match (budget, super::strayed::comes_back()) {
-            (Some((room, used)), Back::Always) => self.card.fetch_back(super::strayed::bytes(), used, room),
-            (Some((_, used)), Back::Seldom) => self.card.fetch_back_seldom(super::strayed::bytes(), used, self.card.given()),
-            _ => {}
+        if let Some((room, used)) = budget {
+            self.card.fetch_back(super::strayed::bytes(), used, room);
         }
         let (heaps, spare) = self.card.memory();
         let eased = budget.map_or(0, |(room, used)| {
@@ -1827,6 +1769,7 @@ impl Files {
         });
         // (While some lie beside the card, those nobody shows go first.)
         let (beside, _) = self.card.memory_beside();
+        self.card.snapshot_trim();
         let pool_used = self.card.snapshot_stats().0;
         let allowed = HostCache::allowed_bytes(pool_used);
         self.host_limit.store(allowed, Relaxed);
@@ -1837,139 +1780,47 @@ impl Files {
         books.store.host.expire(tick, &mut released);
         books.store.host.allowed = allowed;
         books.store.host.trim(&mut released);
+        // Release expired snapshots first, so that enforcing the allocated pool limit does not evict the cache twice.
+        if !released.is_empty() {
+            drop(released.drain(..));
+            self.card.snapshot_trim();
+        }
+        let mut pool_bytes = self.card.snapshot_stats().0;
+        while pool_bytes > allowed {
+            let Some(snap) = books.store.host.evict_one() else { break };
+            drop(snap);
+            self.card.snapshot_trim();
+            pool_bytes = self.card.snapshot_stats().0;
+        }
         let kept = books.store.kept_bytes;
         let pressure = budget.is_some_and(|(room, used)| under_pressure(room, used));
-        let want = self.want_free.load(Relaxed);
         let most = budget.map_or(UNTOLD, |(budget, used)| {
             let others = used.saturating_sub(spare + kept);
-            // (Evicting textures leaves holes inside heaps until compaction moves survivors out; allow for them while making room.)
-            let holes = if want > 0 { (heaps / 8).max(96 << 20).min(heaps) } else { 0 };
-            // (Two may ask for room: a card Windows moves things out of, and pictures that wait to be generated again. The one that asks for more has it.)
-            let need = (reserve(budget) + eased).max(want.saturating_add(holes));
-            budget.saturating_sub(need).saturating_sub(others).saturating_sub(beside)
+            budget.saturating_sub(reserve(budget) + eased).saturating_sub(others).saturating_sub(beside)
         });
         // Leave room only for captures that actually still hold VRAM while waiting for their copy to finish.
         let headroom = self.counts.capture_bytes.load(Relaxed).min(CAPTURE_HEADROOM);
-        let most = most.min(promise::may_stay(kept, spare)).saturating_sub(headroom).min(promise::may_be_kept(kept, spare));
+        let most = most.min(promise::may_stay(kept, spare)).saturating_sub(headroom);
         let evicted = books.store.trim(most);
         self.counts.trimmed.fetch_add(evicted.len() as u64, Relaxed);
         let gave = kept - books.store.kept_bytes;
-        let asides = self.take_evicted(&mut books, evicted, allowed, pressure, &mut released);
+        let captures = self.take_evicted(&mut books, evicted, allowed, pressure, &mut released);
         books.store.host.publish();
         drop(books);
         drop(released);
         if eased > 0 && gave >= 64 << 20 {
             tracing::info!("PC renderer: {} of {} MiB of textures nobody shows gave way", gave >> 20, kept >> 20);
         }
-        if self.card.snapshot_stats().0 > allowed {
-            // Free what expired first, so that enforcing the allocated pool limit does not evict the cache twice.
-            self.card.snapshot_trim();
-            while self.card.snapshot_stats().0 > allowed {
-                let Some(snap) = self.evict_snapshot() else { break };
-                drop(snap);
-                self.card.snapshot_trim();
-            }
+        self.card.snapshot_trim();
+        for capture in captures {
+            self.card.send_capture(capture);
         }
-        if !asides.is_empty() {
-            lock(&self.asides.0).extend(asides);
-            self.asides.1.notify_one();
-        }
-    }
-
-    /// The least recently evicted snapshot, out of the cache.
-    fn evict_snapshot(&self) -> Option<Arc<HostSnapshot>> {
-        self.books().store.host.evict_one()
-    }
-
-    /// Makes the snapshots' memory and gives it back, until the process ends. A chunk takes Windows and the driver milliseconds, and a peak wants a
-    /// dozen: neither the books, which the engine's threads need for every view, nor the thread that sends textures to the card may wait for that.
-    pub(crate) fn work_keeps(&self) {
-        let mut tidied = Instant::now();
-        loop {
-            let some: Vec<Aside> = {
-                let mut all = lock(&self.asides.0);
-                if all.is_empty() {
-                    all = self.asides.1.wait_timeout(all, ASIDE_TIDY).unwrap_or_else(|e| e.into_inner()).0;
-                }
-                let n = all.len().min(ASIDE_MANY);
-                all.drain(..n).collect()
-            };
-            let captures: Vec<Capture> = some.into_iter().filter_map(|a| self.set_aside(a)).collect();
-            captures.into_iter().for_each(|c| self.card.send_capture(c));
-            if tidied.elapsed() >= ASIDE_TIDY {
-                self.card.snapshot_trim();
-                tidied = Instant::now();
-            }
-        }
-    }
-
-    /// Room for a texture's rows in RAM, for the copy queue to fill. (Never with the books held.)
-    fn set_aside(&self, aside: Aside) -> Option<Capture> {
-        let Aside { name, key, tex, held, tick } = aside;
-        let mut make_room = || {
-            let Some(old) = self.evict_snapshot() else { return false };
-            drop(old);
-            self.card.snapshot_trim();
-            true
-        };
-        // (While it waited it may have been asked for again: it is on the card then, and leaves it with a snapshot of its own time. And the cache may have
-        // been switched off, or made smaller: that is seen as the room is made.)
-        let back = self.books().store.named.get(&name).is_some_and(|s| s.key == key);
-        let made = match self.layout(&key).filter(|_| !back && !host_cache::off()) {
-            Some(layout) => self.card.capture_snapshot(&tex, &layout, &mut make_room),
-            None => Err(SNAPSHOT_FULL.into()),
-        };
-        match made {
-            Ok(snap) => Some(Capture { name, key, tex, snap, held_bytes: held, tick }),
-            Err(why) => {
-                self.counts.capturing.fetch_sub(1, Relaxed);
-                self.counts.capture_bytes.fetch_sub(held, Relaxed);
-                if why == SNAPSHOT_FULL {
-                    self.books().store.host.skip();
-                } else {
-                    self.books().store.host.capture_failed();
-                    host_cache::failed();
-                    self.counts.host_errors.fetch_add(1, Relaxed);
-                    self.odd("a texture that could not be kept", || format!("{}/{}: {why}", name.path, name.index));
-                }
-                None
-            }
-        }
-    }
-
-    /// Everything nobody shows goes at once, without a copy in the PC's memory, and so do the heaps that are empty then: before much is made anew, as with
-    /// another size of the picture. The bytes that are gone from the card. That can be far less than there was of them, for they lie in the same heaps as what
-    /// is shown: the rest comes when those have been emptied, some seconds later. (On the thread of whoever asks. It waits for nobody for long: 0 then.)
-    #[allow(dead_code, reason = "for a change of size, which asks for it")]
-    pub(crate) fn makes_room(&self) -> u64 {
-        const PATIENCE: Duration = Duration::from_millis(20);
-        let began = Instant::now();
-        let mut books = loop {
-            match self.books.try_lock() {
-                Ok(books) => break books,
-                Err(TryLockError::Poisoned(books)) => break books.into_inner(),
-                Err(TryLockError::WouldBlock) if began.elapsed() >= PATIENCE => return 0,
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
-            }
-        };
-        let kept = books.store.kept_bytes;
-        let gone = books.store.trim(0);
-        gone.iter().for_each(|(name, key, _)| books.store.host.clear_resident(*name, key));
-        drop(books);
-        let many = gone.len();
-        self.counts.trimmed.fetch_add(many as u64, Relaxed);
-        // (Their memory is free with this, unless somebody has one of them still.)
-        drop(gone);
-        let bytes = self.card.gives_back();
-        let took = began.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!("PC renderer: {many} textures nobody shows went at once, {} MiB; {} MiB of heaps are gone from the card with that ({took:.1} ms)", kept >> 20, bytes >> 20);
-        bytes
     }
 
     /// Keeps snapshots of textures that just left VRAM, if the cache is on and has room for them; those with a live snapshot keep it.
-    fn take_evicted(&self, books: &mut Books, evicted: Vec<(Name, Key, Arc<Tex>)>, allowed: u64, pressure: bool, released: &mut Vec<Arc<HostSnapshot>>) -> Vec<Aside> {
+    fn take_evicted(&self, books: &mut Books, evicted: Vec<(Name, Key, Arc<Tex>)>, allowed: u64, pressure: bool, released: &mut Vec<Arc<HostSnapshot>>) -> Vec<Capture> {
         let off = host_cache::off() || allowed == 0;
-        let mut asides = Vec::new();
+        let mut captures = Vec::new();
         for (name, key, tex) in evicted {
             if tex.failed() {
                 books.store.host.clear_resident(name, &key);
@@ -1986,6 +1837,10 @@ impl Files {
             if books.store.host.refresh(name, &key, tick, released) {
                 continue;
             }
+            if !released.is_empty() {
+                drop(released.drain(..));
+                self.card.snapshot_trim();
+            }
             let held = tex.bytes();
             if held == 0 {
                 books.store.host.skip();
@@ -1996,12 +1851,49 @@ impl Files {
                 books.store.host.skip();
                 continue;
             }
-            self.counts.capturing.fetch_add(1, Relaxed);
-            self.counts.capture_bytes.fetch_add(held, Relaxed);
-            books.store.host.note_pending(pending);
-            asides.push(Aside { name, key, tex, held, tick });
+            let Some(layout) = self.layout(&key) else {
+                books.store.host.skip();
+                continue;
+            };
+            let mut failed = None;
+            let prepared = {
+                let host = &mut books.store.host;
+                let mut make_room = || {
+                    let Some(old) = host.evict_one() else { return false };
+                    drop(old);
+                    self.card.snapshot_trim();
+                    true
+                };
+                match self.card.capture_snapshot(&tex, &layout, &mut make_room) {
+                    Ok(snap) => Ok(snap),
+                    Err(why) => {
+                        if why == SNAPSHOT_FULL {
+                            host.skip();
+                        } else {
+                            failed = Some(why.clone());
+                            host.capture_failed();
+                            host_cache::failed();
+                        }
+                        Err(why)
+                    }
+                }
+            };
+            match prepared {
+                Ok(snap) => {
+                    self.counts.capturing.fetch_add(1, Relaxed);
+                    let pending = self.counts.capture_bytes.fetch_add(held, Relaxed) + held;
+                    books.store.host.note_pending(pending);
+                    captures.push(Capture { name, key, tex, snap, held_bytes: held, tick });
+                }
+                Err(_) => {
+                    if let Some(why) = failed {
+                        self.counts.host_errors.fetch_add(1, Relaxed);
+                        self.odd("a texture that could not be kept", || format!("{}/{}: {why}", name.path, name.index));
+                    }
+                }
+            }
         }
-        asides
+        captures
     }
 
     // ---- Views.

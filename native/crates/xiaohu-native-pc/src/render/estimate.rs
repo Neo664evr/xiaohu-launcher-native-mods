@@ -341,13 +341,8 @@ impl Recorder {
             if record == 0 {
                 return None;
             }
-            // (First what it is: with a slot given, nothing goes past the question for room.)
-            let says = self.r.views.read(record)?;
-            (self.slot_of(n, i, entry), says)
+            (self.slot_of(n, i, entry), self.r.views.read(record)?)
         };
-        if !self.had_room() {
-            return None;
-        }
         let (object, words) = match says {
             Says::Shader { resource, desc } | Says::Unordered { resource, desc } => (resource.object, desc),
             Says::Placed { resource, desc, .. } if resource[0] != D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 => {
@@ -587,11 +582,7 @@ impl Recorder {
             return false;
         }
         let Some((p, pipeline)) = self.passes().and_then(|p| Some((p, p.mirror(&r.device, format)?))) else { return false };
-        self.puts_together(false);
         let slot = self.ring_slots(1);
-        if !self.had_room() {
-            return false;
-        }
         r.views.own(slot, c.object, &c.shape, c.words.as_ref(), false);
         self.tracker.visit(&from, Range::whole(&from));
         self.tracker.memory();

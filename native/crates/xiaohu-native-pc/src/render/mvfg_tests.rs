@@ -92,7 +92,7 @@ fn off(size: [u32; 2], is: &[u32], want: &[u32]) -> u32 {
 }
 
 /// A scene that goes eight pixels to the right in a frame: the pictures between show it on its way, in either form and with 16 passes or 6, for movements
-/// of the drawn size and of the output's. With nothing before it a frame is shown as it is.
+/// of the drawn size and of the output's, and as for a queue of its own. With nothing before it a frame is shown as it is.
 #[test]
 fn pictures_between_two_show_the_scene_on_its_way() {
     let Some(gpu) = Gpu::get() else { return };
@@ -108,7 +108,7 @@ fn pictures_between_two_show_the_scene_on_its_way() {
         t
     });
     // From this frame back to the one before: 4 of the drawn pixels, or 8 of the output's (as halves).
-    for (vectors_size, back) in [(SAID.render, 0xC400u32), (SIZE, 0xC800)] {
+    for (vectors_size, back, apart) in [(SAID.render, 0xC400u32, false), (SIZE, 0xC800, false), (SAID.render, 0xC400, true)] {
         let vectors = texture(vectors_size, MOVES_AS, D3D12_RESOURCE_FLAG_NONE);
         fill(&gpu, &vectors, MOVES_AS, vectors_size, &vec![back; (vectors_size[0] * vectors_size[1]) as usize]);
         let said = Said { vectors_size, ..SAID };
@@ -118,12 +118,12 @@ fn pictures_between_two_show_the_scene_on_its_way() {
             let of = For { size: SIZE, format: FORMAT, render: said.render };
             for each in [1u32, 3] {
                 let into: Vec<_> = (0..each).map(|_| texture(SIZE, FORMAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)).collect();
-                let context = Context::with(programs.clone(), of, marks(&said)).unwrap();
+                let context = Context::with(programs.clone(), of, marks(&said), apart).unwrap();
                 let record = |picture: &ID3D12Resource, reset| {
                     // SAFETY: a list that has run before anything goes.
                     gpu.run(|list| unsafe { context.record(list, &Work { picture, into: &into, inputs: &inputs, reset }) }.unwrap());
                 };
-                let what = format!("movements {vectors_size:?}, fine {fine}, fewer {fewer}, {each} to a frame");
+                let what = format!("movements {vectors_size:?}, apart {apart}, fine {fine}, fewer {fewer}, {each} to a frame");
                 // Nothing before it, and nobody said so.
                 record(&pictures[1], false);
                 into.iter().for_each(|t| assert_eq!(off(SIZE, &words(&gpu, t, FORMAT, SIZE), &moved(SIZE, 8.0)), 0, "{what}"));

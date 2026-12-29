@@ -251,23 +251,6 @@ fn is_gone(why: &io::Error) -> bool {
     [6, 21, 55, 64, 433, 1006, 1117, 1167].map(Some).contains(&why.raw_os_error())
 }
 
-/// Whether a file is there and only cannot be opened at this moment. (Not "not ready": the engine asks for names on drives of the PC's that may be empty.)
-fn is_held(why: &io::Error) -> bool {
-    // (Windows' names: NOT_ENOUGH_MEMORY, SHARING_VIOLATION, LOCK_VIOLATION, NO_SYSTEM_RESOURCES, COMMITMENT_LIMIT.)
-    [8, 32, 33, 1450, 1455].map(Some).contains(&why.raw_os_error())
-}
-
-/// [`File::open`], with two seconds of patience for such a one: the engine takes a file that does not open for one that is not there, for good.
-fn open_patiently(path: &[u16], name: &str) -> io::Result<File> {
-    for pause in PAUSES.into_iter().filter(|&pause| pause <= PASSES) {
-        match File::open(path, name) {
-            Err(why) if is_held(&why) => std::thread::sleep(Duration::from_millis(pause)),
-            done => return done,
-        }
-    }
-    File::open(path, name)
-}
-
 /// How often that was.
 pub(super) static AGAIN: AtomicU64 = AtomicU64::new(0);
 
@@ -573,12 +556,8 @@ fn opened(path: *const c_char) -> *const GameFile {
     // SAFETY: the engine's text.
     let Some(path) = (unsafe { path_of(path) }) else { return std::ptr::null() };
     let there: Vec<u16> = real(drives(), kept(), &path).into_iter().chain([0]).collect();
-    let file = match open_patiently(&there, &path) {
+    let file = match File::open(&there, &path) {
         Ok(file) => file,
-        Err(why) if is_held(&why) => {
-            said(format_args!("{path} is there, but somebody holds it ({why}): the game goes on as if there were none"));
-            return std::ptr::null();
-        }
         // (It asks for many that are not there, by names a part of the game may have.)
         Err(why) => {
             listed(format_args!("{path} is not opened: {why}"));

@@ -185,7 +185,7 @@ struct Change {
     to: Layout,
     /// `None`: all of it.
     range: Option<Range>,
-    /// What is there is not needed any more, so no texels are copied to the twins or back ([`Tracker::anew`]).
+    /// On the way to the twins: what is there is not needed any more, so no texels are copied ([`Tracker::anew`]).
     anew: bool,
 }
 
@@ -248,6 +248,16 @@ fn barrier(resource: usize, from: Layout, to: Layout, range: Option<Range>) -> D
     }
 }
 
+/// The same barrier in a Radeon's list for a compute queue: of the programs there are only those that compute. (The debug layer takes the other stages beside them
+/// too, but a driver need not know what to do with them there; our classic engine does not name them either.)
+fn of_a_compute_queue(b: &mut D3D12_TEXTURE_BARRIER) {
+    for sync in [&mut b.SyncBefore, &mut b.SyncAfter] {
+        if sync.0 & D3D12_BARRIER_SYNC_ALL_SHADING.0 != 0 {
+            *sync = D3D12_BARRIER_SYNC(sync.0 & !D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0);
+        }
+    }
+}
+
 /// Puts what takes a texture of `mips` levels and `slices` slices from one set of layouts to another into parts: each subresource that changes is in
 /// one of them, none that stays is in any. Levels next to each other are one part, and so are slices whose levels all do the same.
 fn parts([mips, slices]: [u32; 2], was: &[Layout], then: &[Layout], mut put: impl FnMut(Layout, Layout, Option<Range>)) {
@@ -297,15 +307,6 @@ fn put(list: &ID3D12GraphicsCommandList7, waits: &Waits, globals: &mut Vec<D3D12
     true
 }
 
-/// The same barriers for a compute queue: that has one stage with programs and may not be told of others.
-fn for_compute(barriers: &mut [D3D12_TEXTURE_BARRIER]) {
-    for sync in barriers.iter_mut().flat_map(|b| [&mut b.SyncBefore, &mut b.SyncAfter]) {
-        if sync.0 & D3D12_BARRIER_SYNC_ALL_SHADING.0 != 0 {
-            sync.0 = sync.0 & !D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
-        }
-    }
-}
-
 /// Copies the parts of a texture whose twins take over, or give back.
 fn hand_over(list: &ID3D12GraphicsCommandList7, c: &Change) {
     let [mips, slices] = c.of;
@@ -347,7 +348,7 @@ impl Change {
 
     /// It copies texels on the way.
     fn copies(&self) -> bool {
-        self.hands_over() && !self.anew
+        self.hands_over() && !(self.anew && self.to == Layout::Written)
     }
 
     /// The part it is of, of a texture with twins.
@@ -386,12 +387,6 @@ pub(crate) struct Counts {
 #[derive(Default)]
 pub(crate) struct Tracker {
     states: Map<u32, State>,
-    /// Its lists are for a compute queue.
-    compute: bool,
-    /// Some of what shaders write, as the engine said before this list began, is at home still: nothing in the list has written it yet.
-    owed: bool,
-    /// It was said what the next command writes ([`Self::writes`]).
-    told: bool,
     bound: Vec<Bound>,
     /// The bound targets are in their layouts.
     settled: bool,
@@ -403,10 +398,17 @@ pub(crate) struct Tracker {
     after: Vec<D3D12_TEXTURE_BARRIER>,
     globals: Vec<D3D12_GLOBAL_BARRIER>,
     last: Vec<Layout>,
+    /// The lists go to a compute queue of a Radeon.
+    compute: bool,
     pub(crate) counts: Counts,
 }
 
 impl Tracker {
+    /// `compute`: for a context that records for a compute queue, on a Radeon.
+    pub(crate) fn of(compute: bool) -> Tracker {
+        Tracker { compute, ..Tracker::default() }
+    }
+
     /// Changes the layout of a part: one barrier where all of it was in one layout, else one for each subresource.
     fn turn(pending: &mut Pending, waits: &mut Waits, state: &mut State, range: Range, to: impl Fn(usize) -> Layout) {
         let [mips, slices, _] = shape(&state.tex);
@@ -473,10 +475,7 @@ impl Tracker {
             let all: Vec<usize> = range.each(of[0], of[1]).collect();
             r.each(of[0], of[1]).all(|i| all.contains(&i))
         };
-        // (With a second plane, a stencil's, the engine may write one of the two alone: then the other's old texels would come back with it. Those are copied.)
-        let two = tex.twins()[1].is_some();
-        let is = |c: &Change| c.id == tex.id && c.hands_over() && !(two && c.to == Layout::Written) && matches!((c.from, c.to), (_, Layout::Written) | (Layout::Written, Layout::Home));
-        for c in self.pending.changes[self.pending.batch..].iter_mut().filter(|c| is(c)) {
+        for c in self.pending.changes[self.pending.batch..].iter_mut().filter(|c| c.id == tex.id && c.to == Layout::Written && c.hands_over()) {
             c.anew |= within(c.range.unwrap_or_else(|| Range::whole(tex)));
         }
     }
@@ -533,10 +532,6 @@ impl Tracker {
     /// A command of ours (a copy) takes the part at home; [`Self::after_visit`] says that it is over.
     pub(crate) fn visit(&mut self, tex: &Arc<Tex>, range: Range) {
         tex.touch();
-        // (What is owed goes first: else the barriers in front of this very command would take the part from home again.)
-        if self.owed {
-            self.writes(None);
-        }
         if let Some(state) = self.states.get_mut(&tex.id) {
             Self::turn(&mut self.pending, &mut self.waits, state, range, |_| Layout::Home);
         }
@@ -566,42 +561,9 @@ impl Tracker {
         self.states.values_mut().filter_map(read).collect()
     }
 
-    /// A list for a compute queue begins. What the engine said of textures in this segment holds for it too, but what shaders write stays at home until a
-    /// command of this list may write it: the list before may have ended at a word, and who waited for that on another queue reads the texture there.
-    pub(crate) fn enter_of_compute(&mut self) {
-        self.compute = true;
-        self.waits.all();
-        self.settled = false;
-        debug_assert!(self.pending.changes.is_empty());
-        (self.owed, self.told) = (self.states.values().any(|s| s.now != s.want), false);
-    }
-
-    /// Whether [`Self::writes`] wants to be told of the next command.
-    pub(crate) fn owes(&self) -> bool {
-        self.owed
-    }
-
-    /// The next command may write these textures, by their numbers, and no others; `None`: any. (A command nobody says this of may write any.)
-    pub(crate) fn writes(&mut self, these: Option<&[u32]>) {
-        if !self.owed {
-            return;
-        }
-        (self.owed, self.told) = (false, true);
-        for state in self.states.values_mut().filter(|s| s.now != s.want) {
-            if these.is_some_and(|these| !these.contains(&state.tex.id)) {
-                self.owed = true;
-                continue;
-            }
-            self.counts.entered += 1;
-            let (whole, want) = (Range::whole(&state.tex), state.want.clone());
-            Self::turn(&mut self.pending, &mut self.waits, state, whole, |i| want[i]);
-        }
-    }
-
     /// A list begins: what the engine said of textures in this segment holds for it too. `waited`: whatever runs in front of it in the same call ends
     /// with a wait for everything ([`Self::leave`]), so this one needs none.
     pub(crate) fn enter(&mut self, waited: bool) {
-        (self.compute, self.owed, self.told) = (false, false, false);
         if !waited {
             self.waits.all();
         }
@@ -619,8 +581,6 @@ impl Tracker {
     /// A list ends: everything goes home. Its [`Self::written`].
     pub(crate) fn leave(&mut self) -> Vec<Arc<Tex>> {
         let written = self.written();
-        // (What is at home still stays there.)
-        self.owed = false;
         self.bound.clear();
         self.settled = false;
         self.waits.all();
@@ -708,10 +668,6 @@ impl Tracker {
 
     /// The same in front of a command of the engine's: what waits is what it said.
     pub(crate) fn emit_said(&mut self, list: &ID3D12GraphicsCommandList7) {
-        if !std::mem::take(&mut self.told) {
-            self.writes(None);
-            self.told = false;
-        }
         if self.pending.changes.is_empty() {
             if !self.waits.none() {
                 self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, &[]));
@@ -753,12 +709,11 @@ impl Tracker {
                     }
                 }
             }
+            if self.compute {
+                before.iter_mut().chain(&mut after).for_each(of_a_compute_queue);
+            }
             let hands = of.iter().filter(|c| c.copies()).count() as u64;
             self.counts.anew += of.iter().filter(|c| c.anew).count() as u64;
-            if self.compute {
-                for_compute(&mut before);
-                for_compute(&mut after);
-            }
             if hands != 0 {
                 self.waits.all();
             } else {
@@ -791,6 +746,24 @@ mod tests {
 
     fn texture(textures: &Textures, mips: u32, slices: u32, format: u32, flags: u32) -> Arc<Tex> {
         Arc::new(textures.make(Shape { dimension: 3, width: 64, height: 64, depth: slices, mips, format, samples: 1, flags }).expect("a texture"))
+    }
+
+    #[test]
+    fn on_a_compute_queue_no_stage_that_draws_is_waited_for() {
+        for (from, to) in [(Layout::Home, Layout::Written), (Layout::Written, Layout::Home)] {
+            let asked = barrier(0, from, to, None);
+            let mut b = barrier(0, from, to, None);
+            of_a_compute_queue(&mut b);
+            for (asked, is, layout) in [(asked.SyncBefore, b.SyncBefore, from), (asked.SyncAfter, b.SyncAfter, to)] {
+                if layout == Layout::Home {
+                    assert_eq!(is, asked, "everything, as before");
+                } else {
+                    assert_eq!(is.0, D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0);
+                }
+            }
+            assert_eq!((b.AccessBefore, b.AccessAfter, b.LayoutBefore, b.LayoutAfter), (asked.AccessBefore, asked.AccessAfter, asked.LayoutBefore, asked.LayoutAfter));
+        }
+        assert!(!Tracker::default().compute && Tracker::of(true).compute);
     }
 
     #[test]
@@ -1029,76 +1002,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_compute_queue_is_told_of_its_own_stage_alone() {
-        for (from, to) in [(Layout::Home, Layout::Written), (Layout::Written, Layout::Home), (Layout::Written, Layout::Written)] {
-            let mut all = [barrier(0, from, to, None)];
-            for_compute(&mut all);
-            for (sync, is) in [(all[0].SyncBefore, from), (all[0].SyncAfter, to)] {
-                let wanted = match is {
-                    Layout::Written => D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0,
-                    _ => D3D12_BARRIER_SYNC_ALL.0,
-                };
-                assert_eq!(sync.0, wanted, "{is:?}");
-            }
-            assert_eq!((all[0].LayoutBefore, all[0].LayoutAfter), (from.api(), to.api()));
-        }
-    }
-
-    /// The list before may have ended at a word, and then another queue reads what was written, at home. So the next list for a compute queue leaves it there
-    /// until something in it writes it.
-    #[test]
-    fn on_a_compute_queue_a_texture_leaves_home_for_who_writes_it() {
-        let Some(gpu) = Gpu::get() else { return };
-        let textures = Textures::new(&gpu.device).expect("textures");
-        let (a, b) = (texture(&textures, 1, 1, 28, UNORDERED), texture(&textures, 1, 1, 28, UNORDERED));
-        let (home, written) = (Layout::Home, Layout::Written);
-        let are = |t: &Tracker| [t.layout(&a, 0), t.layout(&b, 0)];
-        let mut t = Tracker::default();
-        gpu.run(|l| {
-            t.enter_of_compute();
-            assert!(!t.owes(), "nothing was said yet");
-            t.state(&a, Range::whole(&a), true, true);
-            t.state(&b, Range::whole(&b), true, true);
-            t.emit_said(l);
-            assert_eq!(are(&t), [written; 2], "what is said in the list itself is done at once");
-            t.leave();
-            t.emit(l);
-            // The next list of the segment: one that only reads, one that writes the first, and one of which nobody says anything.
-            t.enter_of_compute();
-            assert!(t.owes() && t.pending.changes.is_empty());
-            t.writes(Some(&[]));
-            t.emit_said(l);
-            assert_eq!(are(&t), [home; 2]);
-            t.writes(Some(&[a.id]));
-            t.emit_said(l);
-            assert!(are(&t) == [written, home] && t.owes());
-            t.emit_said(l);
-            assert!(are(&t) == [written; 2] && !t.owes());
-            t.leave();
-            t.emit(l);
-            // A copy has its texture at home, whatever was owed.
-            t.enter_of_compute();
-            t.visit(&a, Range::whole(&a));
-            t.emit(l);
-            assert_eq!(are(&t), [home, written]);
-            t.after_visit(&a, Range::whole(&a));
-            t.leave();
-            t.emit(l);
-            // A list that ends with some of it owed leaves that at home; and on the graphics queue all is as ever.
-            t.enter_of_compute();
-            t.leave();
-            t.emit(l);
-            assert_eq!(are(&t), [home; 2]);
-            t.enter(true);
-            assert!(are(&t) == [written; 2] && !t.owes());
-            t.leave();
-            t.emit(l);
-        });
-        let said = gpu.complaints();
-        assert!(said.is_empty(), "{}", said.join(" | "));
-    }
-
     /// "Not needed any more" holds for the part it is said of, and only until something else is said.
     #[test]
     fn what_is_written_anew_is_the_part_that_is_said_and_no_more() {
@@ -1124,25 +1027,7 @@ mod tests {
         // It is a target meanwhile: what is drawn there comes along.
         t.bind(&[Bound { tex: tex.clone(), range: slices(0, 3), layout: Layout::Depth }]);
         assert_eq!(t.pending.changes.iter().map(|c| (c.to, c.anew)).collect::<Vec<_>>(), [(Layout::Depth, false)]);
-        // On the way back it is copied, unless what comes is nothing.
-        t = Tracker::default();
-        t.enter(true);
-        t.state(&tex, slices(0, 3), true, true);
-        t.pending.clear();
-        t.state(&tex, slices(0, 3), false, true);
-        assert_eq!(copied(&t), [true]);
-        t.anew(&tex, slices(0, 3));
-        assert_eq!(copied(&t), [false]);
-        // A target right behind it: then it was something after all.
-        t.bind(&[Bound { tex: tex.clone(), range: slices(0, 3), layout: Layout::Depth }]);
-        assert_eq!(copied(&t), [true]);
-        // One with a stencil is copied on its way there, whatever is said.
-        t = Tracker::default();
-        let both = texture(&textures, 1, 1, 19, DEPTH | UNORDERED);
-        t.enter(true);
-        t.state(&both, Range::whole(&both), true, true);
-        t.anew(&both, Range::whole(&both));
-        assert!(!copied(&t).is_empty() && copied(&t).iter().all(|c| *c), "{:?}", copied(&t));
+        // On the way back everything is copied.
         t = Tracker::default();
         let other = texture(&textures, 1, 1, 28, UNORDERED);
         t.enter(true);
@@ -1289,6 +1174,7 @@ mod tests {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE).expect("an allocator");
             let l: ID3D12GraphicsCommandList7 = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None).expect("a list");
             t.segment();
+            t.compute = true;
             t.enter(false);
             t.state(&tex, slice(0), true, true);
             // (All of it is written, and the engine says so: nothing is copied there. Of the slice that is read below nothing is said.)

@@ -8,7 +8,7 @@
 //! ([`super::fsr::generated`]), Intel's ([`super::xess`]) and our own, which needs nobody's library ([`super::mvfg`]). All but Intel's and Streamline's take what is gathered here, whoever made the engine's picture as large as the screen, as long as that was
 //! one of ours and not the engine's own.
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -69,7 +69,7 @@ impl std::fmt::Display for Generator {
 }
 
 static ASKED: AtomicU32 = AtomicU32::new(0);
-/// As the settings have it: 1 DLSS, 2 FSR, 3 our own, 5 XeSS, else the card's own maker's or whoever can ([`chosen`]).
+/// As the settings have it: 1 DLSS, 2 FSR, 3 our own, 5 XeSS, else whichever there is ([`chosen`]).
 static WHO: AtomicU32 = AtomicU32::new(0);
 /// How many each makes at the most on this card, or why none.
 static OFFERED: [OnceLock<Result<u32, String>>; 4] = [const { OnceLock::new() }; 4];
@@ -99,92 +99,16 @@ pub fn ask_generator(who: Option<u32>) {
     WHO.store(who.unwrap_or(0), Relaxed);
 }
 
-/// How many each of these makes to a frame at the most, for [`chosen`]; none: it does not here.
-#[derive(Clone, Copy, Debug, Default)]
-struct Can {
-    dlss: Option<u32>,
-    fsr: Option<u32>,
-    xess: Option<u32>,
-    /// Our own: on every card, until it is given up.
-    mvfg: bool,
-    /// The card is AMD's, whose own way FSR is.
-    amds: bool,
-}
-
-impl Can {
-    fn of(answers: &[Result<u32, String>; 4]) -> Can {
-        let [dlss, fsr, xess, mvfg] = answers.each_ref().map(|a| a.as_ref().ok().copied());
-        let known = OFFERED.iter().any(|o| o.get().is_some());
-        // (Before that whoever is named may be there: Streamline, which is loaded before anybody is asked, is not to come in his place.)
-        let [fsr, xess] = [fsr, xess].map(|most| if known { most } else { Some(MOST) });
-        let dlss = match () {
-            () if GAVE_UP[0].get().is_some() => None,
-            // (It says what it makes here once it has begun, and need not make what the library alone does.)
-            () if super::streamline::has_reflex() => Some(super::streamline::most().unwrap_or(MOST)),
-            // (Before anybody knows, nobody takes its place.)
-            () if !known => Some(MOST),
-            () => dlss,
-        };
-        Can { dlss, fsr, xess, mvfg: mvfg.is_some(), amds: super::card::is_amds() }
+/// Whom the settings' number means: if they leave it open, DLSS where it makes any, else FSR where that does. (Intel's and our own only by name.)
+fn chosen(who: u32, can: [bool; 2]) -> Generator {
+    match who {
+        1 => Generator::Dlss,
+        2 => Generator::Fsr,
+        3 => Generator::Mvfg,
+        5 => Generator::Xess,
+        _ if !can[0] && can[1] => Generator::Fsr,
+        _ => Generator::Dlss,
     }
-}
-
-/// Whether another makes them where the one that is meant makes none. (`XIAOHU_NATIVE_FG_BY_COUNT=0`: whoever is named does, whether or not he can, and if nobody is,
-/// DLSS where it makes any, else FSR.)
-fn by_count() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        const NAME: &str = "XIAOHU_NATIVE_FG_BY_COUNT";
-        std::env::var_os(NAME).is_none() || xiaohu_native_core::switch::on(NAME)
-    })
-}
-
-/// Who makes `count` pictures to a frame: whom the settings' number names, if he makes any here. Else the way of the card's own maker, DLSS or on a Radeon
-/// AMD's, also where it makes fewer. A card that gets none that way has 2x of AMD's if its library is there, and else our own. (Intel's only by name.)
-/// (Our own does not take over from one that makes fewer than are asked for: things that rush past close by may still break up in its pictures.)
-fn chosen(count: u32, who: u32, can: Can, by_count: bool) -> Generator {
-    let named = match who {
-        1 => Some((Generator::Dlss, can.dlss.is_some())),
-        2 => Some((Generator::Fsr, can.fsr.is_some())),
-        3 => Some((Generator::Mvfg, can.mvfg)),
-        5 => Some((Generator::Xess, can.xess.is_some())),
-        _ => None,
-    };
-    match named {
-        Some((who, makes)) if makes || !by_count => who,
-        _ if !by_count => if can.dlss.is_none() && can.fsr.is_some() { Generator::Fsr } else { Generator::Dlss },
-        _ if can.dlss.is_some() => Generator::Dlss,
-        _ if can.fsr.is_some() && (can.amds || count <= 1 || !can.mvfg) => Generator::Fsr,
-        _ => Generator::Mvfg,
-    }
-}
-
-/// Why `who` makes them and not the one that was named, or where nobody was, not the card's own maker. None: it is that one.
-fn because(count: u32, number: u32, who: Generator, can: Can, answers: &[Result<u32, String>; 4]) -> Option<String> {
-    let (first, most) = match number {
-        2 => (Generator::Fsr, can.fsr),
-        3 => (Generator::Mvfg, can.mvfg.then_some(MOST)),
-        5 => (Generator::Xess, can.xess),
-        1 => (Generator::Dlss, can.dlss),
-        _ if can.amds => (Generator::Fsr, can.fsr),
-        _ => (Generator::Dlss, can.dlss),
-    };
-    if count == 0 || first == who {
-        return None;
-    }
-    Some(match (most, &answers[first.place()]) {
-        (Some(most), _) => format!("{first} makes {}x at the most here", most + 1),
-        (None, Err(why)) if why.starts_with(first.name()) => why.clone(),
-        (None, Err(why)) => format!("{first}: {why}"),
-        (None, Ok(_)) => format!("{first} makes none here"),
-    })
-}
-
-/// The same for who makes them now, for the menu and the log.
-pub(super) fn reason() -> Option<String> {
-    let (count, number, answers) = (ASKED.load(Relaxed), WHO.load(Relaxed), answers());
-    let can = Can::of(&answers);
-    because(count, number, chosen(count, number, can, by_count()), can, &answers)
 }
 
 /// How many each makes at the most, or why none.
@@ -218,7 +142,7 @@ pub(super) fn offered(who: Generator, most: Result<u32, String>) {
     let _ = OFFERED[who.place()].set(most);
 }
 
-/// It failed too often. (Another goes on where one can: [`chosen`].)
+/// It failed too often. (If the player left it open who does it, the other one goes on where it can.)
 pub(super) fn give_up(who: Generator, why: String) {
     tracing::warn!("frame generation: {who}'s is given up until the next start: {why}");
     let _ = GAVE_UP[who.place()].set(why);
@@ -248,20 +172,11 @@ pub(crate) fn status() -> String {
         && !super::upscaler::is_own()
         && let Some(does) = super::streamline::does()
     {
-        // (It may stand in for one that was named and is not there.)
-        return match reason() {
-            Some(why) => format!("{does} ({why})"),
-            None => does,
-        };
+        return does;
     }
     let (stands, refused) = (stands(), REFUSED.load(Relaxed));
     let aside = if stands.1 == Generator::Dlss && missing(&stands, refused) { super::streamline::stood_aside() } else { None };
-    let said = told(&stands, refused);
-    let said = match reason().filter(|_| matches!(stands.2, Ok(1..)) && !refused) {
-        Some(why) => format!("{said} ({why})"),
-        None => said,
-    };
-    with_aside(said, aside)
+    with_aside(told(&stands, refused), aside)
 }
 
 /// `aside`: why Streamline is not there. What Xiaohu Native's own way says of the card is not all there is to know then.
@@ -289,8 +204,8 @@ fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: b
         Err(why) => format!("No frame generation: {why}"),
         Ok(0) => "Frame generation rests while a cutscene plays".into(),
         Ok(_) if refused => format!("No frame generation: {who} refuses pictures of this size (the log says how)"),
-        // (An RTX 40 has 2x of DLSS's, and every card 2x of FSR's.)
-        Ok(made) if made < asked && matches!(who, Generator::Dlss | Generator::Fsr) => {
+        // (An RTX 40 has 2x of DLSS's.)
+        Ok(made) if made < asked && *who == Generator::Dlss => {
             format!("Frame generation: {}x by {who}, the most it makes here. With MVFG as the frame generator this card makes {}x", made + 1, asked + 1)
         }
         Ok(made) if made < asked => format!("Frame generation: {}x by {who}, the most it makes here", made + 1),
@@ -310,7 +225,7 @@ pub(super) fn stands() -> (u32, Generator, Result<u32, String>) {
 fn stands_with_room() -> (u32, Generator, Result<u32, String>) {
     let (count, number, answers) = (ASKED.load(Relaxed), WHO.load(Relaxed), answers());
     let streamline = super::streamline::live();
-    let who = chosen(count, number, Can::of(&answers), by_count());
+    let who = chosen(number, [answers[0].is_ok() || streamline, answers[1].is_ok()]);
     let wanted = match allowed(count, who, number, &answers) {
         // (The window is Streamline's until its next frame: [`another_chosen`].)
         Ok(1..) if streamline && who != Generator::Dlss => Err(format!("{who}'s begins with the next frame")),
@@ -323,12 +238,12 @@ fn stands_with_room() -> (u32, Generator, Result<u32, String>) {
 
 /// Who else than DLSS is to make pictures and can: Streamline, which has the window for DLSS's, goes then.
 pub(super) fn another_chosen() -> Option<Generator> {
-    let answers = answers();
-    another(ASKED.load(Relaxed), WHO.load(Relaxed), Can::of(&answers), &answers, by_count())
+    another(ASKED.load(Relaxed), WHO.load(Relaxed), &answers())
 }
 
-fn another(count: u32, number: u32, can: Can, answers: &[Result<u32, String>; 4], by_count: bool) -> Option<Generator> {
-    let who = chosen(count, number, can, by_count);
+fn another(count: u32, number: u32, answers: &[Result<u32, String>; 4]) -> Option<Generator> {
+    // (Left open, it is DLSS as long as Streamline is there.)
+    let who = chosen(number, [true, false]);
     (count > 0 && who != Generator::Dlss && answers[who.place()].is_ok()).then_some(who)
 }
 
@@ -358,12 +273,11 @@ pub(crate) fn by() -> Option<&'static str> {
 /// a load, a cutscene or pictures the library refuses change nothing here. (Before anybody knows what this card makes, what was asked for counts.)
 pub(crate) fn times_to_be() -> u32 {
     let (asked, number, answers) = (ASKED.load(Relaxed), WHO.load(Relaxed), answers());
-    // (This is asked for the first time before the engine has asked for an upscaler.)
-    if asked == 0 || super::upscaler::will_be_own() {
+    if asked == 0 || super::upscaler::is_own() {
         return 1;
     }
     let live = super::streamline::live();
-    let who = chosen(asked, number, Can::of(&answers), by_count());
+    let who = chosen(number, [answers[0].is_ok() || live, answers[1].is_ok()]);
     let known = OFFERED.iter().any(|o| o.get().is_some());
     1 + match () {
         () if live && who == Generator::Dlss => super::streamline::most().map_or(asked, |most| asked.min(most)),
@@ -376,7 +290,8 @@ pub(crate) fn times_to_be() -> u32 {
 pub(super) fn asked_of_streamline() -> u32 {
     let count = ASKED.load(Relaxed);
     let rests = count > 0 && NOT_IN_CUTSCENES.load(Relaxed) && crate::script_watch::cutscene_plays();
-    let who = chosen(count, WHO.load(Relaxed), Can::of(&answers()), by_count());
+    // (Whether DLSS's own library is there besides does not count: Streamline has its own.)
+    let who = chosen(WHO.load(Relaxed), [true, false]);
     if who != Generator::Dlss || rests || super::guard::stands_aside() || GAVE_UP[0].get().is_some() { 0 } else { count }
 }
 
@@ -387,8 +302,8 @@ fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, Strin
     }
     match (&answers[who.place()], answers) {
         (Ok(most), _) => Ok(count.min(*most)),
-        // (Nobody was named, and neither can. What became of our own is said by its own reason.)
-        (_, [Err(dlss), Err(fsr), ..]) if who != Generator::Mvfg && !matches!(number, 1 | 2 | 3 | 5) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
+        // (Nobody was named, and neither can.)
+        (_, [Err(dlss), Err(fsr), ..]) if !matches!(number, 1 | 2 | 3 | 5) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
         (Err(why), _) => Err(format!("{who}: {why}")),
     }
 }
@@ -545,16 +460,22 @@ pub(super) struct Inputs {
     pub(super) consumed: super::warp::ConsumedInput,
 }
 
-static COPIES: Mutex<Option<Arc<Copies>>> = Mutex::new(None);
+/// The second is only for pictures that are made beside the engine's next frame ([`beside`]), whose own copies must not go where those of this one are read.
+static COPIES: Mutex<[Option<Arc<Copies>>; 2]> = Mutex::new([None, None]);
+
+/// Whether the pass that makes the pictures goes to a queue of its own for programs, so that the engine's next frame is drawn meanwhile and not after it.
+/// (`XIAOHU_NATIVE_FG_COMPUTE=1`; off until a run has shown that NVIDIA's library takes such a list and what comes of it.)
+pub(super) fn beside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_COMPUTE"))
+}
+
+/// Which of the two sets the next frame's copies go into.
+fn whose_turn(beside: bool, frame: usize) -> usize {
+    if beside { frame % 2 } else { 0 }
+}
 /// Copies nobody makes any more, which lists on their way may still use.
 static LEFT: Mutex<Vec<(Instant, Arc<Copies>)>> = Mutex::new(Vec::new());
-
-/// All there are, for [`super::reset`].
-pub(super) fn takes() -> Vec<Arc<Copies>> {
-    let now = super::reset::at_once(&COPIES, |now| now.take());
-    let left = super::reset::at_once(&LEFT, std::mem::take);
-    now.flatten().into_iter().chain(left.into_iter().flatten().map(|(_, old)| old)).collect()
-}
 
 /// How a texture lies, for a list of ours. All rest [`Lie::Home`].
 #[derive(Clone, Copy, PartialEq)]
@@ -631,7 +552,10 @@ fn copies(device: &ID3D12Device, depth: &ID3D12Resource, vectors: &ID3D12Resourc
     // SAFETY: plain questions about live textures.
     let descs = [depth, vectors].map(|t| unsafe { t.GetDesc() });
     let of = descs.map(|d| (d.Width, d.Height, d.Format.0));
-    let mut now = held(&COPIES);
+    static FRAME: AtomicUsize = AtomicUsize::new(0);
+    let turn = whose_turn(beside(), FRAME.fetch_add(1, Relaxed));
+    let mut both = held(&COPIES);
+    let now = &mut both[turn];
     if let Some(copies) = now.as_ref().filter(|c| c.of == of) {
         return Ok(copies.clone());
     }
@@ -752,150 +676,8 @@ pub(super) fn let_go() {
 
 /// Nobody wants the copies; who still does has them made anew.
 pub(super) fn copies_go() {
-    let last = held(&COPIES).take();
-    held(&LEFT).extend(last.map(|old| (Instant::now(), old)));
-}
-
-// ---- Where nothing is made between two frames ------------------------------------------------------------------------------------------------
-
-/// How far the camera went from one frame to the next, in metres and degrees, where that is a cut and no movement: more than 25 m, more than a sixth of a
-/// turn, or an angle of view changed by half. From Classic's `dlssfg.rs` (GPL-3.0-or-later), as is [`Cadence`].
-fn cut_between(earlier: &View, now: &View) -> Option<(f64, f64)> {
-    const METRES: f64 = 25.0;
-    const DEGREES: f64 = 60.0;
-    const ANGLE: f32 = 1.5;
-    let between = |row: usize, f: fn(f64, f64) -> f64| -> f64 { (0..3).map(|i| f(earlier.to_world[row][i], now.to_world[row][i])).sum() };
-    let metres = between(3, |a, b| (a - b) * (a - b)).sqrt();
-    let degrees = between(2, |a, b| a * b).clamp(-1.0, 1.0).acos().to_degrees();
-    let angle = (earlier.fov / now.fov).max(now.fov / earlier.fov);
-    (metres > METRES || degrees > DEGREES || angle > ANGLE).then_some((metres, degrees))
-}
-
-/// How long there usually is between two frames, against which a gap shows.
-#[derive(Clone, Copy, Default)]
-struct Cadence {
-    last: Option<Instant>,
-    usual: Duration,
-    /// Gaps of about one length, one after the other: three are no gaps any more, the game is that slow now.
-    slow: Option<(Duration, u8)>,
-}
-
-impl Cadence {
-    /// A frame at `now`: whether it comes after a gap. `anew`: it follows nothing.
-    fn gap(&mut self, now: Instant, anew: bool) -> bool {
-        const LEAST: Duration = Duration::from_millis(100);
-        const MOST: Duration = Duration::from_millis(500);
-        let Some(last) = self.last.replace(now).filter(|_| !anew) else {
-            (self.usual, self.slow) = (Duration::ZERO, None);
-            return false;
-        };
-        let took = now.saturating_duration_since(last);
-        if took > LEAST.max(self.usual * 3).min(MOST) {
-            self.slow = match self.slow {
-                _ if took > MOST => None,
-                Some((first, n)) if took <= first * 2 && first <= took * 2 => Some((first, n + 1)),
-                _ => Some((took, 1)),
-            };
-            if !matches!(self.slow, Some((_, 3..))) {
-                return true;
-            }
-            (self.usual, self.slow) = (took, None);
-            return false;
-        }
-        self.slow = None;
-        if !took.is_zero() {
-            self.usual = if self.usual.is_zero() { took } else { (self.usual * 7 + took) / 8 };
-        }
-        false
-    }
-}
-
-/// Whether generation begins anew at a cut the engine does not name, and after a gap: for our own maker, which has to be told; for the libraries, which look
-/// at the pictures themselves, only with `XIAOHU_NATIVE_FG_RESETS=1`. `0`: for nobody.
-pub(super) fn resets(by: Generator) -> bool {
-    static SAID: OnceLock<Option<bool>> = OnceLock::new();
-    const NAME: &str = "XIAOHU_NATIVE_FG_RESETS";
-    SAID.get_or_init(|| std::env::var_os(NAME).is_some().then(|| xiaohu_native_core::switch::on(NAME))).unwrap_or(by == Generator::Mvfg)
-}
-
-/// The frames nothing is made before, and why. Each time what moves makes a whole step, so they are counted.
-#[derive(Default)]
-pub(super) struct Resets {
-    cadence: Cadence,
-    /// The engine said so; nothing came before; a cut it did not name; a gap.
-    counts: [u32; 4],
-    cuts: u32,
-    said: Option<Instant>,
-}
-
-impl Resets {
-    /// A frame seen by `view` at `now`, with the one before by `earlier`; `named`: the engine says that nothing before it counts. Whether it comes behind a
-    /// cut or a gap that nobody named.
-    pub(super) fn one(&mut self, now: Instant, named: bool, earlier: Option<&View>, view: &View) -> bool {
-        let cut = earlier.filter(|_| !named).and_then(|earlier| cut_between(earlier, view));
-        let gap = self.cadence.gap(now, named || earlier.is_none() || cut.is_some());
-        if let Some((metres, degrees)) = cut {
-            self.cuts += 1;
-            if self.cuts <= 8 {
-                tracing::info!("frame generation: the camera cut to another place and the game did not say so: {metres:.1} m, {degrees:.0} degrees");
-            }
-        }
-        let why = [named, earlier.is_none(), cut.is_some(), gap];
-        if let Some(i) = why.iter().position(|&is| is) {
-            self.counts[i] += 1;
-        }
-        cut.is_some() || gap
-    }
-
-    /// Every ten seconds, if there were any; `taken`: cuts and gaps count ([`resets`]).
-    pub(super) fn line(&mut self, now: Instant, taken: bool) -> Option<String> {
-        if now.saturating_duration_since(*self.said.get_or_insert(now)) < Duration::from_secs(10) {
-            return None;
-        }
-        self.said = Some(now);
-        let [named, first, cuts, gaps] = std::mem::take(&mut self.counts);
-        (named + first + cuts + gaps > 0).then(|| {
-            format!(
-                "frame generation: frames with nothing made before them: {named} where the game says so, {first} behind one that was shown alone; {cuts} cuts it did not name and {gaps} gaps{}",
-                if taken { "" } else { " were seen and pictures made all the same" }
-            )
-        })
-    }
-}
-
-// ---- No more than the screen shows ---------------------------------------------------------------------------------------------------------
-
-/// `XIAOHU_NATIVE_FG_FIT_SCREEN=1`: no more pictures are made to a frame than the screen has refreshes for it. (6x of 60 frames are 360 pictures: of those a screen of
-/// 144 Hz shows less than half, and the card makes them all.) Off until a run has shown it.
-fn fits_screen() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_FIT_SCREEN"))
-}
-
-#[derive(Default)]
-pub(super) struct Fits {
-    asked: u32,
-    each: u32,
-}
-
-impl Fits {
-    /// How many are made to the next frame, of `asked`, where a frame takes the card `every`.
-    pub(super) fn now(&mut self, asked: u32, every: Duration) -> u32 {
-        if !fits_screen() || asked <= 1 { asked } else { self.one(asked, every, super::outputrate::here().unwrap_or(0.0)) }
-    }
-
-    /// One at the least. One more once there is all but a whole refresh for it, one less where a quarter of a refresh is missing: between the two it stays.
-    fn one(&mut self, asked: u32, every: Duration, hertz: f64) -> u32 {
-        if self.asked != asked {
-            (self.asked, self.each) = (asked, asked);
-        }
-        let refreshes = every.as_secs_f64() * hertz;
-        let all = f64::from(self.each + 1);
-        if refreshes > 0.0 && (refreshes < all - 0.25 || refreshes >= all + 0.95) {
-            self.each = ((refreshes + 0.1) as u32).clamp(2, asked + 1) - 1;
-        }
-        self.each
-    }
+    let last = std::mem::take(&mut *held(&COPIES));
+    held(&LEFT).extend(last.into_iter().flatten().map(|old| (Instant::now(), old)));
 }
 
 // ---- When each is shown --------------------------------------------------------------------------------------------------------------------
@@ -942,14 +724,13 @@ pub(super) struct Pace<T> {
     every: Duration,
     /// Where the steps of the last frame end.
     free: Option<Instant>,
-    /// Frames that were never shown and generated pictures that were not, since it was last said ([`Pace::left_out`]), and when that was.
-    left: [u32; 2],
-    said: Option<Instant>,
+    /// How many more may wait than [`Pace::MOST`].
+    more: usize,
 }
 
 impl<T> Default for Pace<T> {
     fn default() -> Self {
-        Pace { turns: VecDeque::new(), last: None, every: Duration::ZERO, free: None, left: [0; 2], said: None }
+        Pace { turns: VecDeque::new(), last: None, every: Duration::ZERO, free: None, more: 0 }
     }
 }
 
@@ -957,32 +738,22 @@ impl<T: Clone> Pace<T> {
     /// The most frames that wait. (The engine is two ahead of the card, and one is being shown.)
     pub(super) const MOST: usize = 3;
 
+    /// The pictures are made beside the engine's next frame: where that leaves the card little time for them they are there up to a frame later, and one frame
+    /// more waits. (With room for no more than else, each was left out right before its time, and few pictures were seen at all.)
+    pub(super) fn made_beside(&mut self, is: bool) {
+        self.more = usize::from(is);
+    }
+
     /// A frame with `each` pictures and its own; the card has made them at signal `made`. Where too many wait, the oldest is left out.
     pub(super) fn plan(&mut self, of: T, each: u32, made: u64) {
         self.turns.push_back(Turn { of, each, made, ready: None, from: None, next: 0 });
-        while self.turns.len() > Self::MOST {
+        while self.turns.len() > Self::MOST + self.more {
             self.turns.pop_front();
-            self.left[0] += 1;
         }
-    }
-
-    /// Every ten seconds: how many frames and how many generated pictures were left out for being late, if any were. What moves in the picture jumps there,
-    /// and the pictures that are shown come as evenly as ever.
-    pub(super) fn left_out(&mut self, now: Instant) -> Option<[u32; 2]> {
-        if now.saturating_duration_since(*self.said.get_or_insert(now)) < Duration::from_secs(10) {
-            return None;
-        }
-        self.said = Some(now);
-        Some(std::mem::take(&mut self.left)).filter(|left| *left != [0; 2])
     }
 
     pub(super) fn waiting(&self) -> impl Iterator<Item = &T> {
         self.turns.iter().map(|turn| &turn.of)
-    }
-
-    /// How long a frame takes the card lately. (Nought: nobody knows yet.)
-    pub(super) fn every(&self) -> Duration {
-        self.every
     }
 
     /// The signal of the next frame the card is not known to be through with.
@@ -1023,7 +794,6 @@ impl<T: Clone> Pace<T> {
         // Generated ones that the next has overtaken are left out, the engine's own never.
         while turn.next < turn.each && (late || from + step * (turn.next + 1) <= now) {
             turn.next += 1;
-            self.left[1] += 1;
         }
         let (of, one) = (turn.of.clone(), if turn.next < turn.each { One::Generated(turn.next as usize) } else { One::Real });
         turn.next += 1;

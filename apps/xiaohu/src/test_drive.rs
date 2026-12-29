@@ -148,8 +148,6 @@ fn parse(text: &str) -> Result<Asked, String> {
                 }
             }
             "weather" => sky.weather = Some(Weather::parse(value).ok_or_else(wrong)?),
-            // (Whether the loaded game has a small map. The native engine waits for it, this one cannot tell.)
-            "map" if matches!(value, "yes" | "no") => {}
             "gun" => {
                 for name in value.split('+').filter(|n| !n.is_empty()) {
                     let gun = match name {

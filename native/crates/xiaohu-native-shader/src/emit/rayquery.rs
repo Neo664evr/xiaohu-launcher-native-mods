@@ -649,7 +649,7 @@ fn emit_ray_valid(
         valid = s.m.bin(c, Bin::And, valid, ordered);
     }
     if crate::emit::radeon::has(crate::emit::radeon::CURES) {
-        let sound = emit_ray_sound(s, c, origin, direction);
+        let sound = emit_ray_sound(s, c, origin, direction, clamped_tmin);
         valid = s.m.bin(c, Bin::And, valid, sound);
     }
     (valid, clamped_tmin)
@@ -658,7 +658,8 @@ fn emit_ray_valid(
 /// Whether no infinity is in where the ray starts and where it goes, and it goes somewhere (for a Radeon: D3D12 leaves any other undefined, the
 /// title makes some in the pass that sorts its reflection rays, and such cards stopped there). Told by the bits, without the signs: the largest
 /// of all six is below infinity's, and those of the direction are not all nought. The same as `shaders/replace/ray_sound.hlsli` of Classic.
-fn emit_ray_sound(s: &mut crate::emit::shader::Shader, c: usize, origin: [V; 3], direction: [V; 3]) -> V {
+/// (With where it begins: one that begins at infinity would pass if it ended there too, as in `careful_rays.hlsli`.)
+fn emit_ray_sound(s: &mut crate::emit::shader::Shader, c: usize, origin: [V; 3], direction: [V; 3], tmin: V) -> V {
     let (i32t, no_sign) = (s.t.i32, s.m.i32(0x7FFF_FFFF));
     let [o, d] = [origin, direction].map(|v| {
         v.map(|v| {
@@ -666,8 +667,9 @@ fn emit_ray_sound(s: &mut crate::emit::shader::Shader, c: usize, origin: [V; 3],
             s.m.bin(c, Bin::And, bits, no_sign)
         })
     });
-    let mut largest = o[0];
-    for &size in o[1..].iter().chain(&d) {
+    let begins = s.m.cast(c, Cast::Bitcast, tmin, i32t);
+    let mut largest = s.m.bin(c, Bin::And, begins, no_sign);
+    for &size in o.iter().chain(&d) {
         // (UMax)
         largest = s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[largest, size]);
     }

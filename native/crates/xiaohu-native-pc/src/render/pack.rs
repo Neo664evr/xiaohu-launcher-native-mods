@@ -42,18 +42,17 @@ const ENTRY: usize = 56;
 const STAGES: [Stage; 5] = [Stage::Quad, Stage::Vertex, Stage::Pixel, Stage::Compute, Stage::Mesh];
 
 /// A program as it is.
-pub(super) const USUAL: u8 = 0;
+const USUAL: u8 = 0;
 /// One half of a mesh and pixel pair joined with each other.
 const JOINED: u8 = 2;
 /// A program for a driver that refuses its usual form.
-pub(super) const PLAIN: u8 = 3;
+const PLAIN: u8 = 3;
 /// The forms for NVIDIA's cards: half of a pair with 16-bit values two in a number, its code alone; one of ours, whole; ours for a pair, the code alone;
-/// ours in its wide build, whole; the wide build of ours for a pair, the code alone.
+/// ours in its wide build, whole.
 pub(super) const PACKED: u8 = 4;
 pub(super) const OWN: u8 = 5;
 pub(super) const OWN_PAIR: u8 = 6;
 pub(super) const WIDE: u8 = 7;
-pub(super) const OWN_PAIR_WIDE: u8 = 8;
 
 /// The end of the name of the file beside a pack that came to harm (`apps/start`'s `making.rs` looks for it).
 const DAMAGED: &str = "damaged";
@@ -333,14 +332,6 @@ impl Pack {
         (super::renewed::of(hash, stage, &code)? == ours && *code != *ours).then_some(code)
     }
 
-    /// The usual code of program `hash`, where `ours` is the one that stands in its place ([`OWN`]) and both bind the same: it runs with the same root
-    /// signature.
-    pub(super) fn usual_instead(&self, hash: u64, stage: Stage, ours: &[u8]) -> Option<Code> {
-        let [own, usual] = [self.entry((hash, stage, OWN))?, self.entry((hash, stage, USUAL))?];
-        let binds = |e: &Entry| &self.map.bytes()[e.at..e.at + e.bindings];
-        (*self.code(own) == *ours && binds(own) == binds(usual)).then(|| self.code(usual))
-    }
-
     /// The code of a joined program: of `stage` `Mesh` under a key of [`super::joined`], of `Pixel` or `Quad` under the program's hash.
     /// What it reads stands with the usual form.
     pub fn joined(&self, key: u64, stage: Stage) -> Option<Code> {
@@ -357,7 +348,8 @@ impl Pack {
     /// Whether what lies in the file for `entry`, of which something is wrong, is what was written there; if it is not, the word goes beside
     /// the file.
     fn look(&self, entry: &Entry) {
-        if self.damaged.load(Relaxed) || self.is_as_written(entry) || self.damaged.swap(true, Relaxed) {
+        let there = || blake3::hash(&self.map.bytes()[entry.at..entry.at + entry.bindings + entry.code]);
+        if self.damaged.load(Relaxed) || there().as_bytes()[..24] == entry.mark || self.damaged.swap(true, Relaxed) {
             return;
         }
         let what = format!("{} program {:016x}", name(entry.stage), entry.hash);
@@ -368,18 +360,7 @@ impl Pack {
         }
     }
 
-    fn is_as_written(&self, entry: &Entry) -> bool {
-        blake3::hash(&self.map.bytes()[entry.at..entry.at + entry.bindings + entry.code]).as_bytes()[..24] == entry.mark
-    }
-
-    /// Whether `code` is out of the file and not what was written there: then a refusal says nothing of the program. (Its name would not tell: a container
-    /// has the sum of its bytes in front, and that may be as it was.)
-    pub(super) fn came_to_harm(&self, code: &Code) -> bool {
-        let mut packs = [Some(self), self.raw.as_deref(), self.more.as_deref()].into_iter().flatten().filter(|pack| Arc::ptr_eq(&pack.map, &code.map));
-        packs.any(|pack| pack.programs.iter().any(|e| e.at + e.bindings == code.at && e.code == code.len && !pack.is_as_written(e)))
-    }
-
-    /// [`Self::look`] for a code the card refuses. (One that is not out of the file has nothing to do with it.)
+    /// The same for a code the card refuses. (One that is not out of the file has nothing to do with it.)
     pub(super) fn look_at(&self, code: &Code) {
         for pack in [Some(self), self.raw.as_deref(), self.more.as_deref()].into_iter().flatten().filter(|pack| Arc::ptr_eq(&pack.map, &code.map) && !pack.damaged.load(Relaxed)) {
             pack.programs.iter().filter(|e| e.at + e.bindings == code.at && e.code == code.len).for_each(|e| pack.look(e));
@@ -437,7 +418,7 @@ fn index(file: &[u8]) -> Result<Vec<Entry>, String> {
         let Some(&stage) = STAGES.get(usize::from(stage)) else {
             return Err(format!("program {hash:016x} of stage number {stage}"));
         };
-        if [USUAL, JOINED, PLAIN, PACKED, OWN, OWN_PAIR, WIDE, OWN_PAIR_WIDE].contains(&form) {
+        if [USUAL, JOINED, PLAIN, PACKED, OWN, OWN_PAIR, WIDE].contains(&form) {
             let mark = *file[e + 24..].first_chunk().expect("inside a row");
             out.push(Entry { hash, stage, form, at: at as usize, bindings, code, mark, read: OnceLock::new() });
         }
@@ -585,7 +566,6 @@ pub(crate) mod tests {
         // Its code is: only the card says so. A code from elsewhere says nothing of this file.
         let pack = opened(&|bytes| bytes[at(3) - 3..at(3)].fill(0));
         let of = |hash| pack.find(hash, Stage::Pixel).unwrap().code;
-        assert!(!pack.came_to_harm(&of(1)) && pack.came_to_harm(&of(2)) && !pack.came_to_harm(&Code { map: Arc::new(Map::ours(b"two")), ..of(2) }));
         pack.look_at(&of(1));
         pack.look_at(&Code { map: Arc::new(Map::ours(b"two")), ..of(2) });
         assert!(!word.exists());

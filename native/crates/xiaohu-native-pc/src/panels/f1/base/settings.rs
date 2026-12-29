@@ -107,8 +107,8 @@ impl Target {
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
-            // (Whoever can on this card: `render/generate.rs` says who.)
-            Target::FrameGenerator => Some("auto"),
+            // (No other generator is in this program.)
+            Target::FrameGenerator => Some("dlss"),
             Target::UnderScreen | Target::SharperTextures => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),

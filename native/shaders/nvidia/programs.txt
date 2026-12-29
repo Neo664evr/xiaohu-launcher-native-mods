@@ -3,10 +3,7 @@
 # group: ground, boned, leaves: a source of this folder that stands in the place of the translation while the group's switch is on.
 #        rest: a source of this folder, for its wide build alone, where the engine runs the translation.
 #        base: a source of ../replace the engine runs by itself. same: one of ../replace of which it runs the translation.
-#        light, surface: written anew, a source of this folder that binds what the translation does and stands in its place while the group's
-#              switch is on.
 # word:  the dword of `b0, space0` the source takes the host's nought from (-: none; compute programs have none).
-#        `=` and 16 signs (light, surface): the digest of the usual form's binding data it was compared with; with other data it is left out.
 # built: chain    with XIAOHU_SHORT_CHAIN (and its pair with XIAOHU_SHORT_PAIR)
 #        halves   once more with XIAOHU_PAIR_HALVES, for a pipeline of two such programs
 #        words    once more with XIAOHU_PACKED_HALVES, in front of a translated pixel program with its 16-bit values two in a number
@@ -59,6 +56,3 @@ same 136986812880cead.compute - wide
 same d3c330847c597f3c.compute - wide
 same d72397c79be4bd1a.compute - wide
 same ecbdc68c0c21db6f.compute - wide
-light 731a39171b568298.compute =7d861062889a77cf
-light 2f03a2df10503cef.compute =262d988e35347c52
-light 5c6224a6bc3a4066.compute =26d9d6d93414a1d9

@@ -8,7 +8,7 @@
 //! In play the same can come from a pipeline that was not made before. How much memory the game itself has says nothing there, so what counts is one
 //! program the driver has been at for far longer than any takes, and how much has come since it began ([`guard`]). That pipeline is then left out from
 //! the next start on, and the game begins again by itself.
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
@@ -35,6 +35,58 @@ const MUCH: u64 = 4 << 30;
 /// Before play: with so much free one thread more compiles for every [`EACH`] beyond it (4,000 pipelines on 14 threads take 1.2 GB, all of them 3.2).
 const LEFT: u64 = 5 << 29;
 const EACH: u64 = 256 << 20;
+/// AMD's compiler takes 400 to 600 MB a thread.
+const EACH_OF_AMDS: u64 = 600 << 20;
+
+/// Whether the driver's compiler is AMD's own, the one there is under Windows. It takes more memory than NVIDIA's and is known to crash under load.
+pub(super) fn amds_compiler() -> bool {
+    super::card::radeon().is_some() && !crate::panels::on_wine()
+}
+
+/// How many threads compile before play where the player said nothing, of `most` that could. With AMD's compiler 8 at the most, 6 on a PC with 16 GB and 4
+/// with less than 12: that many made all of a cold cache on an RX 9000 card without a crash, and more were not seen to. (As our classic engine has it.)
+pub(super) fn threads(most: usize) -> usize {
+    if amds_compiler() { most.min(of_amds(ram::all())) } else { most }
+}
+
+/// The same in play, where the game wants the memory and the processor too.
+pub(super) fn threads_in_play(most: usize) -> usize {
+    if amds_compiler() { most.min(of_amds_in_play(ram::all())) } else { most }
+}
+
+fn of_amds_in_play(all: u64) -> usize {
+    if of_amds(all) < 8 { 4 } else { 6 }
+}
+
+fn of_amds(all: u64) -> usize {
+    const GIB: u64 = 1 << 30;
+    match all {
+        // (Windows does not say.)
+        0 => 6,
+        all if all < 12 * GIB => 4,
+        all if all <= 16 * GIB + GIB / 2 => 6,
+        _ => 8,
+    }
+}
+
+/// So many threads stand still for want of memory.
+static WAIT: AtomicU32 = AtomicU32::new(0);
+
+/// A thread stands still for that from now on, or goes on.
+pub(super) fn stands_still(is: bool) {
+    if is { WAIT.fetch_add(1, Relaxed) } else { WAIT.fetch_sub(1, Relaxed) };
+}
+
+/// How the PC's memory stands, in a few words.
+pub(super) fn line() -> String {
+    Memory::now().map_or_else(
+        || "Windows does not say how much memory there is".to_owned(),
+        |now| {
+            let [own, free, all, promise] = [now.own, now.free, now.all, now.promise].map(|bytes| bytes >> 20);
+            format!("own {own} MiB, {free} of {all} free, Windows can give {promise}, {} threads wait for memory", WAIT.load(Relaxed))
+        },
+    )
+}
 
 /// `XIAOHU_NATIVE_MEMORY_WORKERS=0`: all threads that were asked for compile before play, whatever memory the PC has left.
 fn minds_threads() -> bool {
@@ -50,7 +102,7 @@ pub(super) fn is_fair() -> bool {
 
 /// Whether thread number `thread` may begin with a pipeline now, before play.
 pub(super) fn has_room(thread: usize) -> bool {
-    thread == 0 || !minds_threads() || Memory::now().is_none_or(|now| now.has_room(thread))
+    thread == 0 || !minds_threads() || Memory::now().is_none_or(|now| now.has_room(thread, if amds_compiler() { EACH_OF_AMDS } else { EACH }))
 }
 
 /// Whether what the driver refuses now may be for want of memory.
@@ -93,9 +145,9 @@ impl Memory {
         self.free.min(self.promise) < LEFT
     }
 
-    /// Whether so many threads may compile at once.
-    fn has_room(&self, thread: usize) -> bool {
-        thread == 0 || self.free.min(self.promise) >= LEFT + thread as u64 * EACH
+    /// Whether so many threads may compile at once, where one takes `each`.
+    fn has_room(&self, thread: usize, each: u64) -> bool {
+        thread == 0 || self.free.min(self.promise) >= LEFT + thread as u64 * each
     }
 
     /// Whether a pipeline that is made alone, begun when this process had `before`, is not to blame when the process ends now.
@@ -213,6 +265,7 @@ pub(super) fn watch(too_much: impl Fn(&Memory) -> bool + Send + 'static) {
                 "PC renderer: the driver's compiler has taken {own} MiB of this PC's {all}, {free} are free and Windows can give {promise}: this process ends \
                  before the PC stands still"
             );
+            super::record::ends_here("compiling pipelines took too much memory");
             gone(NO_MEMORY);
         }
     };
@@ -260,9 +313,24 @@ mod tests {
         const MB: u64 = 1 << 20;
         let at_work = |free: u64, promise: u64| {
             let has = Memory { own: 0, all: 16 << 30, free: free * MB, promise: promise * MB };
-            (0..14).filter(|&n| has.has_room(n)).count()
+            (0..14).filter(|&n| has.has_room(n, EACH)).count()
         };
         assert_eq!([at_work(9000, 9000), at_work(5888, 9000), at_work(9000, 3584), at_work(2600, 9000), at_work(100, 100)], [14, 14, 5, 1, 1]);
+        let of_amds = |free: u64| (0..8).filter(|&n| Memory { own: 0, all: 16 << 30, free: free * MB, promise: free * MB }.has_room(n, EACH_OF_AMDS)).count();
+        assert_eq!([of_amds(9000), of_amds(5600), of_amds(2600)], [8, 6, 1]);
+    }
+
+    #[test]
+    fn amds_compiler_gets_no_more_threads_than_it_was_seen_to_bear() {
+        const MB: u64 = 1 << 20;
+        // (A PC "with 16 GB" says a little less.)
+        assert_eq!([0, 8_000, 11_900, 16_200, 16_384, 32_000, 65_000].map(|mb| of_amds(mb * MB)), [6, 4, 4, 6, 6, 8, 8]);
+        assert_eq!([0, 8_000, 16_200, 16_384, 32_000].map(|mb| of_amds_in_play(mb * MB)), [4, 4, 4, 4, 6]);
+        // Nobody else's card: as before.
+        super::super::card::TEST_RADEON.set(None);
+        if super::super::card::radeon().is_none() {
+            assert_eq!((threads(14), threads_in_play(8)), (14, 8));
+        }
     }
 
     /// In play: neither a long compile alone nor a game that grows is a reason, and what the game had before does not count.

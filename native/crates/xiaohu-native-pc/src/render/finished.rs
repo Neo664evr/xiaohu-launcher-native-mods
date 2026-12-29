@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::compiled::{HEAD, Name};
@@ -27,10 +27,15 @@ pub(super) struct Finished {
 }
 
 impl Finished {
+    /// The file with the names, for this place.
+    pub(super) fn file(folder: &Path, place: &Place) -> PathBuf {
+        folder.join(format!("finished-{}.bin", place.name))
+    }
+
     /// `folder`: where the first halves are kept, `head`: what theirs begin with ([`super::compiled::card`]).
     pub(super) fn open(folder: &Path, head: &[u8; HEAD], place: &Place) -> std::io::Result<Finished> {
         let [begins, before] = [TAG, BEFORE].map(|tag| [&tag[..], head, &place.made.to_le_bytes()].concat());
-        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(format!("finished-{}.bin", place.name)))?;
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(Self::file(folder, place))?;
         let (mut have, mut known) = (Vec::new(), HashSet::new());
         file.read_to_end(&mut have)?;
         if let Some(names) = have.strip_prefix(&before[..]) {
@@ -67,99 +72,6 @@ impl Finished {
         if known.1.insert(name) {
             let _ = known.0.write_all(&name.to_le_bytes());
         }
-    }
-}
-
-// ---- What Windows lost again -------------------------------------------------------------------------------------------------------------
-
-/// Work of the driver's from which on the other half of a pipeline was not there, though the first came from disk. (Time its thread stood still does not count:
-/// Windows locks its file now and then.)
-const SLOW: std::time::Duration = std::time::Duration::from_millis(50);
-/// So many in one run are no accident: most logs of players have none, some have one or two, and the few this is for have 7 to 36.
-const MANY: u32 = 6;
-
-/// Where the game's first halves are kept, and the card.
-static GAME: std::sync::OnceLock<(std::path::PathBuf, [u8; HEAD])> = std::sync::OnceLock::new();
-
-fn is_on() -> bool {
-    crate::system::ram::on("XIAOHU_NATIVE_PC_LOST_PIPELINES")
-}
-
-/// Said by the game before play: from now on [`loaded`] counts.
-pub(super) fn game_in(folder: &Path, head: &[u8; HEAD]) {
-    if is_on() {
-        let _ = GAME.set((folder.to_owned(), *head));
-    }
-}
-
-/// Beside the names, of one of Windows' files. That may stay and lose some of what it had, and nothing says so: then the names promise what is not there, and
-/// a draw that first wants it stands still while the driver works. So the game counts those, and leaves a mark. The next process that compiles takes
-/// no name for finished then: what Windows still has is there in a millisecond or two. That is done once for each of its files: where it does not
-/// help, it is not done at every start.
-struct Mark {
-    lost: std::path::PathBuf,
-    mended: std::path::PathBuf,
-    names: std::path::PathBuf,
-    says: Vec<u8>,
-}
-
-impl Mark {
-    fn new(folder: &Path, head: &[u8; HEAD], place: &Place) -> Mark {
-        let [lost, mended, names] = ["lost", "mended", "finished"].map(|what| folder.join(format!("{what}-{}.bin", place.name)));
-        Mark { lost, mended, names, says: [&b"HPCLOST1"[..], head, &place.made.to_le_bytes()].concat() }
-    }
-
-    /// (Of this card, driver and file of Windows' alone.)
-    fn stands(&self, file: &Path) -> bool {
-        std::fs::read(file).is_ok_and(|have| have == self.says)
-    }
-
-    /// Windows lost some. Whether that is written down now: not if it was mended before.
-    fn leaves(&self) -> std::io::Result<bool> {
-        if self.stands(&self.mended) {
-            return Ok(false);
-        }
-        std::fs::write(&self.lost, &self.says).map(|()| true)
-    }
-
-    /// If it stands there, no name counts any more. Whether that was so. (First that it was done: whatever fails then, no start does it again and again.)
-    fn settles(&self) -> std::io::Result<bool> {
-        if !self.stands(&self.lost) {
-            return Ok(false);
-        }
-        std::fs::rename(&self.lost, &self.mended)?;
-        match std::fs::remove_file(&self.names) {
-            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
-            _ => Ok(true),
-        }
-    }
-}
-
-/// For the process that compiles, before it opens the names.
-pub(super) fn settles(folder: &Path, head: &[u8; HEAD], place: &Place) {
-    match if is_on() { Mark::new(folder, head, place).settles() } else { Ok(false) } {
-        Ok(true) => tracing::info!("PC renderer: Windows had lost some of what was finished: every pipeline is asked for once more, and only what is gone is made"),
-        Ok(false) => {}
-        Err(why) => tracing::warn!("PC renderer: Windows had lost some of what was finished, and the names of it stay: {why}"),
-    }
-}
-
-/// A draw waited for a pipeline from disk, and the thread that made it was at work so long. (Behind the draw's back: this may look through the process'
-/// memory and write a file, once in a run.)
-pub(super) fn loaded(work: std::time::Duration) {
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-    static SLOW_ONES: AtomicU32 = AtomicU32::new(0);
-    let Some((folder, head)) = GAME.get() else { return };
-    if work < SLOW || SLOW_ONES.fetch_add(1, Relaxed) + 1 != MANY {
-        return;
-    }
-    let Some(place) = Place::among(&super::driver::files()) else { return };
-    let what = "pipelines that were finished took the driver 50 ms and more each: Windows' shader cache lost some";
-    let left = Mark::new(folder, head, &place).leaves().and_then(|new| if new { super::prepare::looks_again(folder).map(|_| true) } else { Ok(false) });
-    match left {
-        Ok(true) => tracing::warn!("PC renderer: {MANY} {what}. Before the next play all are asked for once more (XIAOHU_NATIVE_PC_LOST_PIPELINES=0: not)"),
-        Ok(false) => tracing::warn!("PC renderer: {MANY} {what}, though that was mended once. It is not done again by itself"),
-        Err(why) => tracing::warn!("PC renderer: {MANY} {what}, and that cannot be written down: {why}"),
     }
 }
 
@@ -223,32 +135,6 @@ mod tests {
         assert!(!open(2, &here).has(7));
         open(2, &here).add(7);
         assert!(open(2, &here).has(7) && !open(2, &place("5b2c", 101)).has(7));
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    #[test]
-    fn what_windows_lost_is_asked_for_once_more_and_not_twice() {
-        let at = folder("finished-lost");
-        std::fs::create_dir_all(&at).unwrap();
-        let place = |name: &str, made| Place { name: name.into(), made, bytes: 0 };
-        let mark = |head: u8, place: &Place| Mark::new(&at, &[head; HEAD], place);
-        let open = |place: &Place| Finished::open(&at, &[1; HEAD], place).unwrap();
-        let (here, other) = (place("5b2c", 100), place("77", 100));
-        [&here, &other].into_iter().for_each(|place| open(place).add(7));
-        assert!(!mark(1, &here).settles().unwrap() && open(&here).has(7), "nothing was lost");
-        assert!(mark(1, &here).leaves().unwrap() && open(&here).has(7), "the game itself takes nothing back");
-        // Another program's, another driver's, another file of Windows'.
-        for (head, place) in [(1, &other), (2, &here), (1, &place("5b2c", 101))] {
-            assert!(!mark(head, place).settles().unwrap());
-        }
-        assert!(mark(1, &here).settles().unwrap());
-        assert!(!open(&here).has(7) && open(&other).has(7));
-        // Broken off and gone on with: what is done by then stays.
-        open(&here).add(8);
-        assert!(!mark(1, &here).settles().unwrap() && open(&here).has(8));
-        // It did not help. (Another file of Windows' may be mended once, too.)
-        assert!(!mark(1, &here).leaves().unwrap() && !mark(1, &here).settles().unwrap());
-        assert!(mark(1, &place("5b2c", 101)).leaves().unwrap());
         let _ = std::fs::remove_dir_all(&at);
     }
 }

@@ -6,7 +6,7 @@
 //! piece of work for a picture, and one that is drawn when it is to be seen comes late by what is left of that.
 //! A frame that has nothing to be made of (a menu, a film, a load), or nothing before it, is shown as if there were none of this.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Condvar, Weak};
+use std::sync::{Condvar, MutexGuard, Weak};
 use std::time::Duration;
 
 use super::super::dlssg::{self, For};
@@ -18,7 +18,6 @@ use super::super::mvfg;
 use super::super::world_icons::{self, Icons, Look};
 use super::super::warp;
 use super::*;
-use crate::engine::parts;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 
 /// Failures one after the other until it is left alone.
@@ -71,10 +70,26 @@ impl Feature {
     }
 }
 
+/// A queue for programs, on which the pictures are made while the engine's draws its next frame ([`generate::beside`]).
+struct Beside {
+    queue: ID3D12CommandQueue,
+    air: Air,
+}
+
+impl Beside {
+    fn new(device: &ID3D12Device) -> Result<Beside, String> {
+        // (It goes before the engine's next frame where both want the card: else a full card came to the pictures only when that frame was over.)
+        let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COMPUTE, Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0, ..Default::default() };
+        // SAFETY: a plain creation.
+        let queue = unsafe { device.CreateCommandQueue(&desc) }.map_err(err("a queue for generated pictures"))?;
+        Ok(Beside { queue, air: Air::of(device, D3D12_COMMAND_LIST_TYPE_COMPUTE)? })
+    }
+}
+
 /// What it takes to show a frame's pictures.
 struct Frame {
     pictures: Arc<Pictures>,
-    /// The signal behind the list that makes them ([`State::air`]).
+    /// The signal behind the list that makes them ([`Generated::beside`], where there is one, else [`State::air`]).
     made: u64,
     canvas: Canvas,
     bright: bool,
@@ -98,8 +113,6 @@ pub(super) struct Generated {
     shown: Option<Instant>,
     /// The camera of the frame before, if pictures can be made between it and the next.
     earlier: Option<View>,
-    resets: generate::Resets,
-    fits: generate::Fits,
     icons: Icons,
     pace: generate::Pace<Arc<Frame>>,
     /// What the window's next buffer has already, and the signal behind the list that draws it.
@@ -107,14 +120,20 @@ pub(super) struct Generated {
     wake: Arc<Condvar>,
     paced: bool,
     made: u64,
-    /// The first to a frame of so many were spoken of.
-    first: u32,
-    /// How long the card takes ([`fg_times`]): for the copies, for the pictures, for one picture's way into the window.
+    /// Where the pictures are made, if that is not the engine's queue. Once it is there every frame's signal is one of its, whoever makes the pictures: the
+    /// two count apart. `alone`: it was asked for; `fails`: the library does not take its lists, so they are made on the engine's queue after all.
+    beside: Option<Beside>,
+    alone: bool,
+    fails: bool,
+    /// How long the card takes ([`fg_times`]): for the copies, for the pictures (and whether on a queue beside), for one picture's way into the window.
     copying: Option<fg_times::Part>,
-    making: Option<fg_times::Part>,
+    making: Option<(bool, fg_times::Part)>,
     showing: Option<fg_times::Part>,
     /// How long the engine's thread takes to hand a frame over.
     hands: fg_times::Hands,
+    /// Whose thread shows them has this while it is at a present without the screen's lock ([`puts`]). It is only taken by who has that lock, which nobody
+    /// takes who has this.
+    door: Arc<Mutex<()>>,
     /// The times of what is shown; none inside: they are not to be had.
     even: Option<Option<Even>>,
     /// The picture as neural rendering made it, of a frame that came to nothing here afterwards: it is shown as it is, and that works on it once.
@@ -132,12 +151,14 @@ impl Generated {
         self.pictures.iter().for_each(|p| p.until.store(0, Relaxed));
     }
 
-    /// Everything is made anew in another size: what is there for the old one goes, once the card is through with it. (Frames that wait for their time have their
-    /// pictures still.) Whether there was something.
-    pub(super) fn lets_go(&mut self) -> bool {
-        let was = self.feature.is_some() || !self.pictures.is_empty();
-        (self.feature, self.pictures, self.earlier) = (None, Vec::new(), None);
-        was
+    /// Until the card is through with what is made beside the engine's queue.
+    pub(super) fn settle(&mut self) -> Result<(), String> {
+        self.beside.as_mut().map_or(Ok(()), |b| b.air.settle(&b.queue))
+    }
+
+    /// Until no present is under way: the window's buffers may change, or show something else. (Whoever calls has the screen's lock, so none begins.)
+    pub(super) fn nobody_presents(&self) {
+        drop(lock(&self.door));
     }
 
     /// The engine's thread handed a frame over: it stood so long at the screen's lock, and took so long in all.
@@ -145,6 +166,23 @@ impl Generated {
         if self.each > 0 && fg_times::wanted() && let Some(line) = self.hands.one(stood, all) {
             tracing::info!("{line}");
         }
+    }
+
+    /// Whether `by` makes its pictures beside the engine's queue. (AMD's library is given a list for graphics, as its swap chain would.)
+    fn goes_beside(&mut self, device: &ID3D12Device, by: Generator) -> bool {
+        if !generate::beside() {
+            return false;
+        }
+        if !std::mem::replace(&mut self.alone, true) {
+            match Beside::new(device) {
+                Ok(beside) => {
+                    tracing::info!("frame generation: the pictures are made on a queue of their own (XIAOHU_NATIVE_FG_COMPUTE)");
+                    self.beside = Some(beside);
+                }
+                Err(why) => tracing::warn!("frame generation: the pictures are made on the engine's queue: {why}"),
+            }
+        }
+        self.beside.is_some() && !self.fails && matches!(by, Generator::Dlss | Generator::Mvfg)
     }
 
     #[cfg(test)]
@@ -164,8 +202,13 @@ impl Generated {
 }
 
 /// Before new pictures are made the engine's queue waits for the window's, which may still show the ones before. For all it was given, or only for the last
-/// list that reads the pictures that are written now ([`parts::FG_OWN_WAITS`]): those of the frames that wait are others.
-///
+/// list that reads the pictures that are written now: those of the frames that wait are others. (`XIAOHU_NATIVE_FG_OWN_WAITS=1`; off until a run has shown
+/// what comes of it.)
+fn waits_for_its_own() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_OWN_WAITS"))
+}
+
 /// The signal that is waited for: `all`, the window's queue was given so many; `until`, those pictures are read up to that one; `done`, it has come so far.
 /// Nought: nothing is waited for. (Never one that is still to come: that list might wait for the engine's queue itself.)
 fn awaited(own: bool, until: u64, all: u64, done: u64) -> u64 {
@@ -187,21 +230,55 @@ pub(super) struct Engines<'a> {
     pub(super) panes: &'a [Arc<Pane>],
 }
 
+/// Whether the thread that shows them sleeps nearly to the end of a wait and is woken by the card, where it else yields for [`AWAKE`] before each picture, at
+/// a priority above the engine's threads, and asks the card again and again. (`XIAOHU_NATIVE_FG_SLEEPS=1`; off until a run has shown what comes of it.)
+fn sleeps_longer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_SLEEPS"))
+}
+
+/// Whether a generated picture goes to the window without the screen's lock: the engine's thread, which gives the card its work, else stands at that for as
+/// long as Windows takes to the present. (`XIAOHU_NATIVE_FG_PRESENT_APART=1`; off until a run has shown what comes of it.)
+fn presents_apart() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| xiaohu_native_core::switch::on("XIAOHU_NATIVE_FG_PRESENT_APART"))
+}
+
+/// As [`State::put`], but the screen's lock, which comes as `s` and goes back, is free during the present. What changes the window's buffers or shows
+/// something else waits for its end ([`Generated::nobody_presents`]).
+fn puts<'a>(screen: &'a Mutex<State>, mut s: MutexGuard<'a, State>, frame: &Arc<Frame>, one: One) -> (MutexGuard<'a, State>, Result<(), String>) {
+    let until = match s.lies_ready(frame, one) {
+        Ok(until) => until,
+        Err(why) => return (s, Err(why)),
+    };
+    let Some((swap, (interval, how))) = s.chain.as_ref().map(|c| (c.swap.clone(), c.how(true))) else { return (s, Err("there is no window".into())) };
+    let door = s.generated.door.clone();
+    let shut = lock(&door);
+    drop(s);
+    // SAFETY: the window's own buffers. Nothing draws into the one that is shown but what was sent, and nobody changes them before the door is open.
+    let answer = unsafe { swap.Present(interval, how) };
+    // (Before the door opens: buffers that somebody still has do not go.)
+    drop(swap);
+    drop(shut);
+    let mut s = lock(screen);
+    let done = s.chain.as_ref().map_or(Ok(()), |c| c.answers(answer, interval, how));
+    if done.is_ok() {
+        s.went(until, one);
+    }
+    (s, done)
+}
+
 /// Shows what waits, each at its time, for as long as there is a screen.
 fn paces(screen: Weak<Mutex<State>>, wake: Arc<Condvar>) {
     /// How often the card is asked how far it is.
     const ASKS: Duration = Duration::from_micros(500);
     /// What is not slept of a wait even so: a fine timer wakes about that late.
     const LAST: Duration = Duration::from_micros(300);
-    // ([`parts::FG_SLEEPS`].)
     // SAFETY: a plain creation; it stays as long as the program.
-    let event = if parts::FG_SLEEPS.wanted() { unsafe { CreateEventW(None, false, false, None) }.ok() } else { None };
-    // The signal at which the card sets it. (Asked for once: it would set it once for each time.)
-    let mut told: Option<(ID3D12Fence, u64)> = None;
+    let event = if sleeps_longer() { unsafe { CreateEventW(None, false, false, None) }.ok() } else { None };
     while let Some(screen) = screen.upgrade() {
         let mut s = lock(&screen);
-        let done = s.air.done();
-        let event = event.filter(|_| parts::FG_SLEEPS.on());
+        let done = s.generated.beside.as_ref().map_or(&s.air, |b| &b.air).done();
         let now = Instant::now();
         let next = s.generated.pace.next(done, now);
         if !matches!(next, Next::Show(..)) && s.draws_ahead() {
@@ -214,14 +291,11 @@ fn paces(screen: Weak<Mutex<State>>, wake: Arc<Condvar>) {
                     drop(wake.wait_timeout(s, ASKS));
                     continue;
                 };
-                let fence = s.air.fence.clone();
+                let fence = s.generated.beside.as_ref().map_or(&s.air, |b| &b.air).fence.clone();
                 drop(s);
                 // SAFETY: a live fence and an event of ours. (One that was meant for a wait before this only has it look once more.)
                 unsafe {
-                    if told.as_ref().is_none_or(|(of, at)| *of != fence || *at != n) {
-                        told = fence.SetEventOnCompletion(n, event).is_ok().then_some((fence, n));
-                    }
-                    if told.is_some() {
+                    if fence.SetEventOnCompletion(n, event).is_ok() {
                         let _ = WaitForSingleObject(event, 2);
                     } else {
                         std::thread::sleep(ASKS);
@@ -244,7 +318,14 @@ fn paces(screen: Weak<Mutex<State>>, wake: Arc<Condvar>) {
                 if s.generated.pace.makes() { ASKS.min(left - AWAKE) } else { left - AWAKE }
             }
             Next::Show(frame, one) => {
-                if let Err(why) = s.put(&frame, one) {
+                let done = if presents_apart() {
+                    let done;
+                    (s, done) = puts(&screen, s, &frame, one);
+                    done
+                } else {
+                    s.put(&frame, one)
+                };
+                if let Err(why) = done {
                     // (The engine's own thread hands its frames over to this one, and hears of no failure here.)
                     ends_if_gone(&s.device, &format!("a generated frame: {why}"));
                     note(&mut s.whys, format!("a generated frame: {why}"));
@@ -283,36 +364,25 @@ impl State {
             match &now.2 {
                 Ok(0) if g.told.is_some() => tracing::info!("frame generation: off"),
                 Ok(0) => {}
-                Ok(n) => {
-                    let why = generate::reason().map_or(String::new(), |why| format!("; {why}"));
-                    tracing::info!("frame generation: on, {}x by {who} ({}x was asked for{why})", n + 1, count + 1);
-                }
+                Ok(n) => tracing::info!("frame generation: on, {}x by {who} ({}x was asked for)", n + 1, count + 1),
                 Err(why) => tracing::warn!("frame generation: off, {}x was asked for: {why}", count + 1),
             }
             g.told = Some(now);
         }
-        let mut changed = false;
         if g.by.replace(who) != Some(who) {
             // (Lists that still use the other's have it.)
             (g.feature, g.refused, g.earlier, g.failures) = (None, None, None, 0);
             generate::refused(false);
-            changed = true;
         }
         if each != g.each {
             g.each = each;
             g.earlier = None;
-            changed = true;
             if each == 0 {
                 // (Lists that still use them have them.)
                 (g.pictures, g.feature, g.refused) = (Vec::new(), None, None);
                 generate::refused(false);
                 generate::let_go();
-            } else {
-                g.pictures.retain(|p| p.of.2 == each);
             }
-        }
-        if changed {
-            self.lets_go_lists();
         }
         each
     }
@@ -336,6 +406,7 @@ impl State {
 
     /// Something is shown that is no turn's: the last frame that waits is shown now, and what was generated is left out.
     pub(super) fn catch_up(&mut self) -> Result<(), String> {
+        self.generated.nobody_presents();
         let done = self.generated.pace.over().map_or(Ok(()), |frame| self.put(&frame, One::Real));
         // (What comes next goes into that buffer.)
         self.generated.drawn = None;
@@ -347,6 +418,10 @@ impl State {
         let each = self.each();
         if each == 0 || self.front.is_none() {
             return Ok(false);
+        }
+        // (What was made beside this queue is over before anything here writes to a picture of ours again, or to the copies of the frame after the next.)
+        if let Some(b) = self.generated.beside.as_ref().filter(|b| b.air.done() < b.air.n) {
+            b.air.before(&self.queue, b.air.n)?;
         }
         // (Whatever ends this early leaves the next frame without one before it.)
         let earlier = self.generated.earlier.take();
@@ -383,20 +458,12 @@ impl State {
                 return Ok(false);
             }
         };
-        // (The textures are there for as many as are asked for.)
-        let makes = self.generated.fits.now(each, self.generated.pace.every());
-        if let Some(Some(even)) = &mut self.generated.even {
-            even.to_each(makes);
-        }
-        let takes = generate::resets(by);
-        let resets = &mut self.generated.resets;
-        let ours = resets.one(now, inputs.said.reset, earlier.as_ref(), &view) && takes;
-        if let Some(line) = resets.line(now, takes) {
-            tracing::info!("{line}");
-        }
-        let earlier = earlier.filter(|_| !ours);
         let reset = inputs.said.reset || earlier.is_none();
         let bright_white = self.chain.as_ref().filter(|_| of.bright).map(|c| c.white);
+        // (The library begins, and makes its first picture, on the engine's queue: that is how it has been run beside it before. NVIDIA's header asks for no more
+        // than a queue that is not for copies alone.)
+        let begun = self.generated.feature.as_ref().is_some_and(|f| f.of == made_for);
+        let beside = self.generated.goes_beside(&self.device, by) && begun;
         let n = self.air.open(&self.device)?;
         let list = self.air.all[n].list.clone();
         if fg_times::wanted() && self.generated.copying.is_none() {
@@ -417,7 +484,7 @@ impl State {
             }
             generate::turn(&list, &into, Lie::CopiedInto, Lie::Home);
         }
-        let moved = self.icons(&list, of, &pictures, &view, earlier.as_ref(), reset, inputs.said.inverted).then_some(makes);
+        let moved = self.icons(&list, of, &pictures, &view, earlier.as_ref(), reset, inputs.said.inverted).then_some(each);
         let mut keeps = warp::Keeps::new();
         let turned = warp::Picture { texture: &pictures.real, size: of.size, format: of.format };
         let field = if by == Generator::Dlss {
@@ -429,52 +496,53 @@ impl State {
         if let Some(part) = &mut self.generated.copying {
             part.ends(&list, begun, self.air.n + 1, self.air.done());
         }
+        // The list the pictures are made in: this one, or one for the queue beside.
         let g = &mut self.generated;
-        if fg_times::wanted() && g.making.is_none() {
-            g.making = fg_times::Part::new("the pictures between", &self.device, &self.queue).ok();
+        let (m, pass) = match g.beside.as_mut().filter(|_| beside) {
+            Some(b) => {
+                let m = b.air.open(&self.device)?;
+                (Some(m), b.air.all[m].list.clone())
+            }
+            None => (None, list.clone()),
+        };
+        if fg_times::wanted() && g.making.as_ref().is_none_or(|(at, _)| *at != beside) {
+            let queue = g.beside.as_ref().filter(|_| beside).map_or(&self.queue, |b| &b.queue);
+            g.making = fg_times::Part::new(if beside { "the pictures between, on a queue beside" } else { "the pictures between" }, &self.device, queue).ok().map(|part| (beside, part));
         }
-        let begun = g.making.as_mut().and_then(|part| part.begins(&list));
+        let begun = g.making.as_mut().and_then(|(_, part)| part.begins(&pass));
         let feature = match self.generated.feature.clone().filter(|f| f.of == made_for) {
             Some(feature) => Ok(feature),
-            None => {
-                // (One for other pictures goes before: both at once are some 900 MiB at 3840x2160. Where the card does not get through with it soon, its lists keep it.)
-                if self.generated.feature.take().is_some() && self.air.settle_in(&self.queue, Duration::from_millis(500)).is_ok() {
-                    self.air.lets_go();
-                }
-                Feature::new(&self.device, &list, made_for).map(Arc::new)
-            }
+            None => Feature::new(&self.device, &pass, made_for).map(Arc::new),
         };
         let done = feature.as_ref().map_err(String::clone).and_then(|feature| {
-            if !parts::FG_PASS.on() {
-                return Ok(());
-            }
             let field = field.as_ref().map(|f| &f.texture);
             let reads: Vec<_> = [&pictures.real, &inputs.copies.depth, &inputs.copies.vectors].into_iter().chain(field).collect();
-            let writes: Vec<_> = pictures.generated[..makes as usize].iter().collect();
+            let writes: Vec<_> = pictures.generated.iter().collect();
             let before = earlier.as_ref();
             let earlier = before.unwrap_or(&view);
-            let (picture, into, inputs, view) = (&pictures.real, &pictures.generated[..makes as usize], &inputs, &view);
+            let (picture, into, inputs, view) = (&pictures.real, &pictures.generated[..], &inputs, &view);
             // SAFETY: as above; the feature is kept with the list too.
             unsafe {
                 match &feature.library {
                     Library::Dlss(feature) => {
-                        generate::turn(&list, &reads, Lie::Home, Lie::Read);
-                        generate::turn(&list, &writes, Lie::Home, Lie::Written);
-                        let done = dlssg::Work { feature, picture, into, inputs, view, earlier, reset, bright, field }.record(&list);
-                        generate::turn(&list, &writes, Lie::Written, Lie::Home);
-                        generate::turn(&list, &reads, Lie::Read, Lie::Home);
+                        generate::turn(&pass, &reads, Lie::Home, Lie::Read);
+                        generate::turn(&pass, &writes, Lie::Home, Lie::Written);
+                        let done = dlssg::Work { feature, picture, into, inputs, view, earlier, reset, bright, field }.record(&pass);
+                        generate::turn(&pass, &writes, Lie::Written, Lie::Home);
+                        generate::turn(&pass, &reads, Lie::Read, Lie::Home);
                         done
                     }
                     Library::Fsr(feature) => {
                         let swap_chain = self.chain.as_ref().map_or(std::ptr::null_mut(), |c| c.swap.as_raw());
-                        feature.record(&list, &fsrg::Work { swap_chain, picture, into, inputs, view, earlier: before, milliseconds, reset, bright })
+                        feature.record(&pass, &fsrg::Work { swap_chain, picture, into, inputs, view, earlier: before, milliseconds, reset, bright })
                     }
-                    Library::Mvfg(context) => context.record(&list, &mvfg::Work { picture, into, inputs, reset }),
+                    Library::Mvfg(context) => context.record(&pass, &mvfg::Work { picture, into, inputs, reset }),
                 }
             }
         });
-        if let Some(part) = &mut self.generated.making {
-            part.ends(&list, begun, self.air.n + 1, self.air.done());
+        let maker = self.generated.beside.as_ref().filter(|_| beside).map_or(&self.air, |b| &b.air);
+        if let Some((_, part)) = &mut self.generated.making {
+            part.ends(&pass, begun, maker.n + 1, maker.done());
         }
         let flight = &mut self.air.all[n];
         flight.pictures.extend(std::iter::once(of.picture).chain(of.over.map(|o| &o.0)).cloned());
@@ -482,28 +550,54 @@ impl State {
         flight.keeps.append(&mut keeps);
         if let Some(front) = &self.front {
             // (The pictures it writes may be those of a frame that is on its way to the window.)
-            front.air.before(&self.queue, awaited(parts::FG_OWN_WAITS.on(), pictures.until.load(Relaxed), front.air.n, front.air.done()))?;
+            front.air.before(&self.queue, awaited(waits_for_its_own(), pictures.until.load(Relaxed), front.air.n, front.air.done()))?;
         }
         self.air.fly(n, &self.queue)?;
-        super::super::lead::pictures(&self.air.fence, self.air.n);
-        super::super::hold::sent(&self.air.fence, self.air.n, inputs.said.render);
         let g = &mut self.generated;
+        let (fence, made) = match (&mut g.beside, m) {
+            // (Behind the copies it reads. The engine's queue goes on at once.)
+            (Some(b), Some(m)) => {
+                b.air.all[m].keeps.push(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone().ok(), field.clone())));
+                self.air.before(&b.queue, self.air.n)?;
+                b.air.fly(m, &b.queue)?;
+                (&b.air.fence, b.air.n)
+            }
+            // (Made on the engine's: only the signal is the other queue's, by which frames are counted.)
+            (Some(b), None) => {
+                self.air.before(&b.queue, self.air.n)?;
+                let made = b.air.mark(&b.queue)?;
+                (&b.air.fence, made)
+            }
+            (None, _) => {
+                super::super::lead::pictures(&self.air.fence, self.air.n);
+                (&self.air.fence, self.air.n)
+            }
+        };
+        super::super::hold::sent(fence, made, inputs.said.render);
         g.worked = worked;
         match feature {
             Ok(feature) => g.feature = Some(feature),
             Err(_) => g.refused = Some(made_for),
         }
         generate::refused(g.refused == Some(made_for));
-        let frame = Arc::new(Frame { pictures, made: self.air.n, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), moved, panes: of.panes.to_vec() });
+        let frame = Arc::new(Frame { pictures, made, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), moved, panes: of.panes.to_vec() });
         if let Err(why) = done {
             ends_if_gone(&self.device, &format!("a generated frame: {why}"));
+            if beside {
+                // (It may be the queue: on the engine's own it is tried anew, and nothing is held against the library yet.)
+                tracing::warn!("frame generation: {by} makes no pictures on a queue beside ({why}): they are made on the engine's from here on");
+                (g.fails, g.feature, g.refused) = (true, None, None);
+                generate::refused(false);
+                self.turn(frame, 0);
+                return Ok(true);
+            }
             if field.is_some() {
                 // (It may be what DLSS does not take: the next goes without.)
                 self.warp.refuses(of.size);
             }
             g.failures += 1;
-            if by == Generator::Dlss && dlssg::never(&why) || by == Generator::Mvfg && mvfg::never(&self.device) {
-                // (Another goes on from the next frame, if one can.)
+            if by == Generator::Dlss && dlssg::never(&why) {
+                // (Where the player left it open who does it, AMD's goes on from the next frame.)
                 generate::give_up(by, why.clone());
             } else if g.failures == ENOUGH {
                 let help = if by == Generator::Dlss { " (`Get-NVIDIA-DLSS.cmd` fetches NVIDIA's newest nvngx_dlssg.dll: without it the driver takes an older one of its own)" } else { "" };
@@ -520,12 +614,11 @@ impl State {
             self.turn(frame, 0);
             return Ok(true);
         }
-        if g.made == 0 || g.first != each {
-            g.first = each;
+        if g.made == 0 {
             tracing::info!("frame generation: the first pictures are made: {}x by {by}, {:?}, interface {}", each + 1, made_for.of, if of.over.is_some() { "beside it" } else { "none or in the picture" });
         }
-        g.made += u64::from(makes);
-        self.turn(frame, makes);
+        g.made += u64::from(each);
+        self.turn(frame, each);
         Ok(true)
     }
 
@@ -560,15 +653,12 @@ impl State {
 
     /// The frame waits for its time with so many generated pictures.
     fn turn(&mut self, frame: Arc<Frame>, each: u32) {
-        let each = if parts::FG_SHOW.on() { each } else { 0 };
         // (Reflex counts the engine's frames: this is where one is handed over.)
         let marked = reflex::present_begin();
         super::super::lead::whole(marked);
         let made = frame.made;
+        self.generated.pace.made_beside(self.generated.beside.is_some());
         self.generated.pace.plan(frame, each, made);
-        if let Some([frames, pictures]) = self.generated.pace.left_out(Instant::now()) {
-            tracing::info!("frame generation: left out for being late: {frames} frames whole, {pictures} generated pictures");
-        }
         reflex::present_end(marked);
         self.generated.wake.notify_one();
     }
@@ -584,12 +674,6 @@ impl State {
             return Ok(pictures.clone());
         }
         let texture = |size, format, flags| generate::texture(&self.device, &generate::plain(size, format, flags));
-        let texel = |format| if format == DXGI_FORMAT_R16G16B16A16_FLOAT { 8 } else { 4 };
-        let pixels = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height);
-        let over_bytes = over.map_or(0, |(size, format)| pixels(size) * texel(format));
-        let like = super::super::guard::Like { pixels: pixels(of.size), texel: texel(of.format), over: over_bytes, dlss: g.by == Some(Generator::Dlss) };
-        self.like = Some(like);
-        super::super::guard::they_are(like);
         let made = Arc::new(Pictures {
             real: texture(of.size, of.format, D3D12_RESOURCE_FLAG_NONE)?,
             generated: (0..each).map(|_| texture(of.size, of.format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)).collect::<Result<_, _>>()?,
@@ -688,7 +772,7 @@ impl State {
         }
         front.air.all[n].keeps.push(Box::new(pictures.clone()));
         // (What makes them may not have run yet.)
-        self.air.before(&front.queue, frame.made)?;
+        self.generated.beside.as_ref().map_or(&self.air, |b| &b.air).before(&front.queue, frame.made)?;
         front.air.fly(n, &front.queue)?;
         pictures.until.store(front.air.n, Relaxed);
         self.sheets.iter_mut().filter(|s| s.until == u64::MAX).for_each(|s| s.until = front.air.n);

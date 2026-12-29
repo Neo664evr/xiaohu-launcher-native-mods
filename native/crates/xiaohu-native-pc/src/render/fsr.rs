@@ -310,6 +310,9 @@ unsafe impl Send for Context {}
 impl Drop for Context {
     /// (Only when the card is through with all it recorded.)
     fn drop(&mut self) {
+        if super::crash::is_gone() {
+            return;
+        }
         // SAFETY: made by the library, and nobody uses it any more.
         unsafe { (self.library.destroy)(&mut self.made, std::ptr::null()) };
     }
@@ -391,6 +394,7 @@ impl Context {
     /// # Safety
     /// `desc` is the engine's description of a picture; `list` is open and ours, and what is named stays until the card is through with it.
     pub(super) unsafe fn record(&mut self, list: &ID3D12GraphicsCommandList7, desc: *const u8, textures: [Option<&ID3D12Resource>; OUT + 1], sharpness: f32) -> Result<(), String> {
+        super::crash::here()?;
         // SAFETY: by contract.
         let mut picture = unsafe { desc.cast::<Picture>().read_unaligned() };
         picture.header.next = std::ptr::null_mut();

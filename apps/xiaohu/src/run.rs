@@ -962,26 +962,6 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
     assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
 }
 
-#[cfg(test)]
-#[test]
-fn environment_variables_doc_lists_every_resolution_choice() {
-    use xiaohu_game::settings::SETTINGS;
-
-    let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/environment-variables.md");
-    let Ok(text) = std::fs::read_to_string(&doc) else {
-        return;
-    };
-    let row = text
-        .lines()
-        .find(|line| line.starts_with("| `XIAOHU_RESOLUTION` |"))
-        .expect("XIAOHU_RESOLUTION row in docs/environment-variables.md");
-    let setting = SETTINGS.iter().find(|s| s.env == Some("XIAOHU_RESOLUTION")).unwrap();
-    for choice in setting.choices {
-        assert!(row.contains(choice.text), "missing {} in {row}", choice.text);
-    }
-}
-
 /// Returns the first value that is non-empty after trimming UTF-8 whitespace.
 /// Non-UTF-8 values are kept verbatim when non-empty.
 fn first_non_blank_os<'a>(

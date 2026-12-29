@@ -6,7 +6,7 @@
 //! frames before it. Until then the one that is there goes on, however often the engine ends one, and nothing goes back.
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// All that was begun before the last so many frames has to be through. (What goes back by the number of frames waits for some more than these.)
@@ -35,13 +35,9 @@ pub(crate) struct Ends {
 }
 
 impl Ends {
-    /// The engine ended a frame. (Said before [`Self::frame`] is told when: a list begun later than that knows of it.)
-    pub(crate) fn ended(&self) {
-        self.all.fetch_add(1, Release);
-    }
-
-    /// The same frame ended `now`. Whether it counts; `through`: whether the card is through with every list that was begun before a time.
+    /// The engine ended a frame `now`. Whether it counts; `through`: whether the card is through with every list that was begun before a time.
     pub(crate) fn frame(&self, now: Instant, through: impl Fn(Instant) -> bool) -> bool {
+        self.all.fetch_add(1, Relaxed);
         let mut b = self.books.lock().unwrap_or_else(|e| e.into_inner());
         if b.began.len() < BEHIND || through(b.began[0]) {
             b.waits = None;
@@ -66,14 +62,9 @@ impl Ends {
         true
     }
 
-    /// A list that was begun does not end: frames count without it, or do not at all.
-    pub(crate) fn hangs(&self) -> bool {
-        self.books.lock().unwrap_or_else(|e| e.into_inner()).waits.is_some()
-    }
-
     /// The engine's frames so far.
     pub(crate) fn all(&self) -> u64 {
-        self.all.load(Acquire)
+        self.all.load(Relaxed)
     }
 
     pub(crate) fn line(&self) -> String {
@@ -119,9 +110,7 @@ mod tests {
         assert!(counted[..3].iter().all(|c| *c));
         // It is through: they count again.
         assert!((0..5).all(|_| ends.frame(clock.next(), |_| true)));
-        assert_eq!((ends.held.load(Relaxed), ends.most.load(Relaxed), ends.given_up.load(Relaxed)), (37, 37, 0));
-        ends.ended();
-        assert_eq!(ends.all(), 1);
+        assert_eq!((ends.all(), ends.held.load(Relaxed), ends.most.load(Relaxed), ends.given_up.load(Relaxed)), (65, 37, 37, 0));
     }
 
     /// Nothing would ever go back otherwise.
@@ -135,9 +124,8 @@ mod tests {
         assert_eq!(count(held), 0);
         // From then on each counts, as long as it is there ...
         assert_eq!(count(50), 50);
-        assert!(ends.hangs());
         // ... and it is waited for anew when another one is late.
-        assert!(ends.frame(clock.next(), |_| true) && !ends.hangs());
+        assert!(ends.frame(clock.next(), |_| true));
         assert_eq!(count(50), 0);
         // (Somebody held the game's window for a minute: that is one long frame and no reason to give up.)
         clock.0.set(clock.0.get() + Duration::from_secs(60));

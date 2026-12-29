@@ -226,14 +226,6 @@ unsafe impl Send for Kept {}
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept { pass: None, history: None, left: Vec::new() });
 
-/// All there are, for [`super::takes`].
-pub(super) fn takes() -> Vec<ID3D12Resource> {
-    let all = crate::render::reset::at_once(&KEPT, |kept| {
-        kept.history.take().into_iter().chain(kept.left.drain(..).map(|(_, old)| old)).flat_map(|h| h.pictures).collect::<Vec<_>>()
-    });
-    all.unwrap_or_default()
-}
-
 /// Records it; all textures are at home, before and after.
 pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, w: &Water) -> Result<(), String> {
     clock::part("what water mirrors gathered");

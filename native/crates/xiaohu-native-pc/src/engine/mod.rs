@@ -14,7 +14,6 @@ pub mod car_detail;
 mod console_only;
 pub mod crowds;
 pub mod cutscene_bars;
-pub(crate) mod cutscene_question;
 pub mod finer;
 pub mod effects;
 mod fast_sim;
@@ -24,7 +23,6 @@ mod instance_list;
 pub(crate) mod jobs;
 mod lock_loop;
 pub mod map_cursor;
-mod mends;
 pub(crate) mod object_room;
 mod one_shot;
 pub(crate) mod order;
@@ -154,8 +152,6 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     }
     cutscene_bars::install(base);
     // SAFETY: by contract.
-    unsafe { cutscene_question::install(base) };
-    // SAFETY: by contract.
     unsafe { finer::install(base) };
     // SAFETY: by contract.
     unsafe { photos::install(base) };
@@ -171,7 +167,6 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         full_pool::install(base);
         bare_vehicle::install(base);
         save_wait::install(base);
-        mends::install(base);
     }
     // SAFETY: all engine sites are still idle. Abort startup on a partial installation.
     unsafe { fast_sim::install(base)? };

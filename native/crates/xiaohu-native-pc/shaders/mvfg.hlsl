@@ -93,9 +93,8 @@ uint2 level_of(uint l) { return max((rsz + (1u << l) - 1u) >> l, 1u); }
     const int2 o = int2(id.xy);
     if (o.x >= int(rsz.x) || o.y >= int(rsz.y))
         return;
-    const int2 DIRS[8] = { int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1), int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1) };
-    float bd = -1.0, fd = 1e30;
-    int2 bq = o;
+    float bd = -1.0;
+    float2 bm = float2(0.0, 0.0);
     for (int dy = -1; dy <= 1; ++dy)
         for (int dx = -1; dx <= 1; ++dx)
         {
@@ -104,45 +103,44 @@ uint2 level_of(uint l) { return max((rsz + (1u << l) - 1u) >> l, 1u); }
             if (d > bd)
             {
                 bd = d;
-                bq = q;
+                bm = mB(q);
             }
-            if (dx != 0 || dy != 0)
-                fd = min(fd, max(d, 0.0));
         }
-    float2 bm = bd > -1.0 ? mB(bq) : float2(0.0, 0.0);
     // An object's edge texels carry a mix of its motion and the background's; they scattered half-way into the gap
     // beside it as a streak in the object's color. Where something clearly farther is within 2 texels, take, of the
     // texels about as near as the nearest, the one whose motion differs most from that farther thing's.
     if (bd > 0.0 && (flags & F_NOEDGE) == 0u)
     {
-        for (int k = 0; k < 8; ++k)
-            fd = min(fd, max(rzB(o + DIRS[k] * 2), 0.0));
-        [branch] if (meters(fd) > meters(bd) * 1.2 + 0.1)
+        const int2 DIRS[8] = { int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1), int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1) };
+        float2 ms[17];
+        float ds[17];
+        float fd = 1e30;
+        float2 fm = float2(0.0, 0.0);
+        for (int i = 0; i < 17; ++i)
         {
-            // (Of several as far the first in this order.)
-            int2 fq = o;
-            for (int i = 16; i > 0; --i)
+            const int2 q = o + (i == 0 ? int2(0, 0) : DIRS[(i - 1) & 7] * (1 + ((i - 1) >> 3)));
+            ms[i] = mB(q);
+            ds[i] = rzB(q);
+            if (i > 0 && max(ds[i], 0.0) < fd)
             {
-                const int2 q = o + DIRS[(i - 1) & 7] * (1 + ((i - 1) >> 3));
-                if (max(rzB(q), 0.0) == fd)
-                    fq = q;
+                fd = max(ds[i], 0.0);
+                fm = ms[i];
             }
-            const float2 fm = mB(fq);
+        }
+        const float zn = meters(bd), zf = meters(fd);
+        if (zf > zn * 1.2 + 0.1)
+        {
             float best = -1.0;
             for (int j = 0; j < 17; ++j)
-            {
-                const int2 q = o + (j == 0 ? int2(0, 0) : DIRS[(j - 1) & 7] * (1 + ((j - 1) >> 3)));
-                if (rzB(q) > bd * 0.9)
+                if (ds[j] > bd * 0.9)
                 {
-                    const float2 m = mB(q);
-                    const float e = length(m - fm);
+                    const float e = length(ms[j] - fm);
                     if (e > best)
                     {
                         best = e;
-                        bm = m;
+                        bm = ms[j];
                     }
                 }
-            }
         }
     }
     dil[o] = float4(bm, max(bd, 0.0), 1.0);
@@ -180,12 +178,8 @@ void splat(float2 pos, uint key, float4 v)
             continue;
         const uint i = uint(q.y) * rsz.x + uint(q.x);
 #if PASS == 2
-        // (Who sees somebody nearer there already need not ask: a key only grows.)
-        if (keys[i] < key)
-        {
-            uint was;
-            InterlockedMax(keys[i], key, was);
-        }
+        uint was;
+        InterlockedMax(keys[i], key, was);
 #else
         if (keys[i] == key)
             lvl[0][q] = v;
@@ -710,12 +704,6 @@ float differ(float2 c, float2 m, float2 sc)
     return largest(abs(bilinear(frameA, qA).rgb - bilinear(frameB, qB).rgb));
 }
 
-// Whether what B, or A, has where the motion `m` brings the place `pr` (render pixels) from goes that way itself. If not,
-// that is another thing, and what it looks like says nothing of this one.
-bool alike(float2 own, float2 m) { return length(own - m) < max(0.75, 0.15 * length(m)); }
-bool goesB(float2 pr, float2 m) { return alike(mB(texelB(pr - (1.0 - t) * m)), m); }
-bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(rszA) / float2(rsz))), m); }
-
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 {
     const int2 p = int2(id.xy);
@@ -821,9 +809,7 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
             outImg[p] = shown(still, p, b0);
             return;
         }
-        // (Only where both land on the motion's own thing. Beside a leg that stands before the road one of them is the leg:
-        // that explains the difference, and grains of the road that were alike by chance left dots of the leg on it.)
-        if (first > 24.0 && first < 1e3 && goesA(pr, v.xy) && goesB(pr, v.xy))
+        if (first > 24.0 && first < 1e3)
         {
             const bool a = stands(int2(c + t * v.xy * sc), soft), b = stands(int2(c - (1.0 - t) * v.xy * sc), soft);
             onA = a && !b;
@@ -849,8 +835,7 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
                 n = float4(mA(qa), rzA(qa), 1.0);
             else
                 n = motion_at(clamp(r + AROUND[k - 2], int2(0, 0), int2(rsz) - 1));
-            // (One that does not lead to its own thing in B fits by chance alone.)
-            if (n.w > 0.5 && length(n.xy - had) * sc.x > 0.5 && goesB(pr, n.xy))
+            if (n.w > 0.5 && length(n.xy - had) * sc.x > 0.5)
             {
                 const float d = differ(c, n.xy, sc);
                 if (d < best)

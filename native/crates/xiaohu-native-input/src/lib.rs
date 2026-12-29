@@ -66,7 +66,6 @@ use xiaohu_native_loader::LoadedImage;
 use feedback::{Feedback, Motors};
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
 pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_ini, path as controls_ini_path, screenshot_keys, screenshot_keys_changed, take_over};
-pub use keys::keep_back as keep_key_back;
 pub use vehicle::{AutoCenterMode, auto_center_hook_active, player_in_vehicle};
 
 /// The one build of the game that this is made for (BLAKE3).

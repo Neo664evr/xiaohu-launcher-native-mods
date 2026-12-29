@@ -7,15 +7,10 @@
 //! | `XIAOHU_NATIVE_BONED_THINGS` | things that hang on bones, vehicles among them: [`BONED`] | see above |
 //! | `XIAOHU_NATIVE_LEAVES` | trees and bushes: [`LEAVES`] | -0.21 ms in the city |
 //! | `XIAOHU_NATIVE_WIDE_LOADS` | the wide builds: `1` where the engine runs one of ours anyway, `all` also where it runs a translation | -0.35 to -0.5 ms for sixty |
-//! | `XIAOHU_NATIVE_LIGHT_FORMS` | off by itself: compute programs of the light written anew, the same bits on made-up data: [`LIGHT`] | not measured |
-//! | `XIAOHU_NATIVE_MESH_TRIM` | off by itself: mesh programs without what their pixel program does not read ([`super::meshtrim`]) | not measured |
-//! | `XIAOHU_NATIVE_WIDE_PAIRS` | off by itself: the wide builds of ours for a pair too (leaves; with the next the ground and things on bones) | never compared |
 //! | `XIAOHU_NATIVE_PAIR_PACK` | off by itself: 16-bit values two in a number between a mesh and a pixel program | -0.15 ms in the city |
 //!
-//! All others are on by themselves with an NVIDIA card (`0` turns one off) and nothing with another: neither has such a card's pack the forms, nor is one looked for.
+//! All are on by themselves with an NVIDIA card (`0` turns one off) and nothing with another: neither has such a card's pack the forms, nor is one looked for.
 //! Which form a pipeline has is part of the name it is kept under, so a switch costs its own pipelines alone.
-//!
-//! `XIAOHU_NATIVE_WIDE_LOADS=<hash>,<hash>` is `1` and these programs of `all` besides: for those that were found to be faster.
 //!
 //! `all` is not the default: the translation has its views in the root signature already, and nobody has measured the two against each other.
 use std::sync::OnceLock;
@@ -45,38 +40,13 @@ const BASE: [u64; 12] = [
     0x0273_7aba_304c_298a, 0x3adb_6fc8_6da1_1a5b, 0x3d12_1c93_c7f9_a057, 0x47c4_6db3_87f3_0d7e, 0x559d_9f01_84e1_5fe3, 0x5f13_c955_0dc4_ab39,
     0x645f_9200_02a6_a43f, 0xbe1e_7049_f0bd_75d0, 0xbe59_cd59_3738_e557, 0xc446_97c4_f620_d86e, 0xcaf9_6a32_2914_5fa6, 0xe4a9_f58e_3acf_cf7b,
 ];
-/// Compute programs written anew that bind what the translation does. They were run beside it on made-up data and left the same bits: the tiles the sun
-/// lights, a step of the greatest value by tiles, and the air that shimmers laid over the picture. All three on an RTX 4070.
-const LIGHT: [u64; 3] = [0x2f03_a2df_1050_3cef, 0x5c62_24a6_bc3a_4066, 0x731a_3917_1b56_8298];
 
 /// Which wide builds are taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wide {
     No,
     Ours,
-    /// Those, and of the others these.
-    Also(&'static [u64]),
     All,
-}
-
-impl Wide {
-    /// Whether the wide build of a program of no group is taken.
-    fn takes(self, hash: u64) -> bool {
-        match self {
-            Wide::No => false,
-            Wide::Ours => BASE.contains(&hash),
-            Wide::Also(others) => BASE.contains(&hash) || others.contains(&hash),
-            Wide::All => true,
-        }
-    }
-
-    /// The programs a word names: hashes of 16 digits with commas between. None: it is another word.
-    fn named(word: &str) -> Option<Wide> {
-        let hash = |one: &str| (one.len() == 16).then(|| u64::from_str_radix(one, 16).ok()).flatten();
-        let all: Vec<u64> = word.split(',').map(|one| hash(one.trim())).collect::<Option<_>>()?;
-        // (Asked once in a run.)
-        Some(Wide::Also(all.leak()))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,15 +54,12 @@ pub(super) struct Asked {
     ground: bool,
     boned: bool,
     leaves: bool,
-    light: bool,
     wide: Wide,
-    wide_pairs: bool,
     pairs: bool,
-    trim: bool,
 }
 
 /// Nothing of it.
-const NONE: Asked = Asked { ground: false, boned: false, leaves: false, light: false, wide: Wide::No, wide_pairs: false, pairs: false, trim: false };
+const NONE: Asked = Asked { ground: false, boned: false, leaves: false, wide: Wide::No, pairs: false };
 
 impl Asked {
     /// By what the environment `says`. `wine`: the wide builds were not measured there, and are taken if they are asked for alone.
@@ -102,22 +69,19 @@ impl Asked {
         }
         let word = |name: &str| says(name).map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
         let on = |name: &str| !matches!(&*word(name), "0" | "off" | "false" | "no");
-        // (Only if it is asked for, until a run has shown the same pictures with it.)
-        let asked = |name: &str| matches!(&*word(name), "1" | "on" | "true" | "yes");
         Asked {
             ground: on("XIAOHU_NATIVE_GROUND_PLANTS"),
             boned: on("XIAOHU_NATIVE_BONED_THINGS"),
             leaves: on("XIAOHU_NATIVE_LEAVES"),
-            light: asked("XIAOHU_NATIVE_LIGHT_FORMS"),
             wide: match &*word("XIAOHU_NATIVE_WIDE_LOADS") {
                 "0" | "off" | "false" | "no" => Wide::No,
                 "all" => Wide::All,
                 "1" | "on" | "true" | "yes" => Wide::Ours,
-                word => Wide::named(word).unwrap_or(if wine { Wide::No } else { Wide::Ours }),
+                _ if wine => Wide::No,
+                _ => Wide::Ours,
             },
-            wide_pairs: asked("XIAOHU_NATIVE_WIDE_PAIRS"),
-            pairs: asked("XIAOHU_NATIVE_PAIR_PACK"),
-            trim: asked("XIAOHU_NATIVE_MESH_TRIM"),
+            // (Only if it is asked for, until a run has shown the same pictures with it.)
+            pairs: matches!(&*word("XIAOHU_NATIVE_PAIR_PACK"), "1" | "on" | "true" | "yes"),
         }
     }
 
@@ -128,8 +92,6 @@ impl Asked {
             Some(self.ground)
         } else if BONED.contains(&hash) {
             Some(self.boned)
-        } else if LIGHT.contains(&hash) {
-            Some(self.light)
         } else {
             leaves.then_some(self.leaves)
         }
@@ -146,7 +108,7 @@ impl Asked {
             Some(true) if hash == WITH_ITS_PAIR && behind.is_none_or(|mesh| !is_pair(mesh, hash)) => &[],
             Some(true) if self.wide == Wide::No => &[super::pack::OWN],
             Some(true) => &[super::pack::WIDE, super::pack::OWN],
-            None if self.wide.takes(hash) => &[super::pack::WIDE],
+            None if self.wide == Wide::All || self.wide == Wide::Ours && BASE.contains(&hash) => &[super::pack::WIDE],
             None => &[],
         }
     }
@@ -158,8 +120,8 @@ fn is_pair(mesh: u64, pixel: u64) -> bool {
 }
 
 static ASKED: OnceLock<Asked> = OnceLock::new();
-/// Pipelines with one of ours or a wide build, and with a pair, for the log; and those of them the driver did not take.
-static TAKEN: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// Pipelines with one of ours or a wide build, and with a pair, for the log.
+static TAKEN: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
 /// The maker of the renderer's card is known.
 pub(super) fn drawn_with(maker: u32, wine: bool) {
@@ -179,64 +141,13 @@ fn key_of(asked: Asked) -> Vec<u8> {
 }
 
 fn asked() -> Asked {
-    #[cfg(test)]
-    if let Some(asked) = tests::ASKS.get() {
-        return asked;
-    }
     ASKED.get().copied().unwrap_or(NONE)
-}
-
-/// Whether mesh programs go without what nothing reads.
-pub(super) fn trims() -> bool {
-    asked().trim
 }
 
 /// How many pipelines had something of it so far; none: nothing is asked for.
 pub(super) fn line() -> Option<String> {
-    let [own, pairs, refused] = [0, 1, 2].map(|i| TAKEN[i].load(Relaxed));
-    (asked() != NONE).then(|| {
-        format!("pipelines with a form for this card: {own} with programs of ours, {pairs} with halves two in a number, {refused} the driver did not take; {}", super::meshtrim::line())
-    })
-}
-
-/// Stands behind the programs on the list of what the driver does not take ([`super::broken`]). (`scripts/launcher-native.ps1` looks for it, too.)
-pub(super) const IN_THIS_FORM: &str = ", in the form for NVIDIA's cards";
-
-/// The driver did not take a pipeline in a form for this card, and `instead` of it something else is done. (Somebody has to hear of it:
-/// `scripts/launcher-native.ps1` looks for these words.)
-pub(super) fn not_taken(programs: &dyn std::fmt::Display, instead: &str, why: &str) {
-    TAKEN[2].fetch_add(1, Relaxed);
-    tracing::warn!("PC renderer: FORM NOT TAKEN: the driver does not take {programs} in the form for NVIDIA's cards, so {instead}: {why}");
-}
-
-/// Says which switches are on while the pack has nothing for them: it was made by a version without those programs, or somebody else made it.
-pub(super) fn look_for(pack: &Pack) {
-    let lacks = lacking(asked(), pack);
-    if !lacks.is_empty() {
-        tracing::warn!("PC renderer: THE PACK LACKS PROGRAMS for {}: those switches do nothing until it is made anew (delete render.pack)", lacks.join(", "));
-    }
-}
-
-fn lacking(asked: Asked, pack: &Pack) -> Vec<String> {
-    use super::pack::{OWN, OWN_PAIR, OWN_PAIR_WIDE, WIDE};
-    let there = |hash: u64, stage, form| pack.layout(hash, stage, form).is_some();
-    let any = |of: &[u64], stage, form| of.iter().any(|&hash| there(hash, stage, form));
-    let leaves = LEAVES.map(|(mesh, _)| mesh);
-    let groups = [
-        (asked.ground, "XIAOHU_NATIVE_GROUND_PLANTS", any(&GROUND, Stage::Mesh, OWN)),
-        (asked.boned, "XIAOHU_NATIVE_BONED_THINGS", any(&BONED, Stage::Mesh, OWN)),
-        (asked.leaves, "XIAOHU_NATIVE_LEAVES", any(&leaves, Stage::Mesh, OWN)),
-        (asked.light, "XIAOHU_NATIVE_LIGHT_FORMS", any(&LIGHT, Stage::Compute, OWN)),
-        (asked.wide != Wide::No, "XIAOHU_NATIVE_WIDE_LOADS", any(&BASE, Stage::Compute, WIDE)),
-        (asked.wide_pairs, "XIAOHU_NATIVE_WIDE_PAIRS", any(&leaves, Stage::Mesh, OWN_PAIR_WIDE)),
-        (asked.pairs, "XIAOHU_NATIVE_PAIR_PACK", any(&GROUND, Stage::Mesh, OWN_PAIR)),
-    ];
-    let mut lacks: Vec<String> = groups.into_iter().filter(|(on, _, there)| *on && !there).map(|(_, name, _)| name.to_owned()).collect();
-    if let Wide::Also(others) = asked.wide {
-        let none = |hash: &&u64| ![Stage::Compute, Stage::Mesh, Stage::Pixel].into_iter().any(|stage| there(**hash, stage, WIDE));
-        lacks.extend(others.iter().filter(none).map(|hash| format!("XIAOHU_NATIVE_WIDE_LOADS={hash:016x}")));
-    }
-    lacks
+    let [own, pairs] = [0, 1].map(|i| TAKEN[i].load(Relaxed));
+    (asked() != NONE).then(|| format!("pipelines with a form for this card: {own} with programs of ours, {pairs} with halves two in a number"))
 }
 
 /// The program in the place of the usual form of `hash`, if one is asked for and the pack has it.
@@ -274,8 +185,8 @@ pub(super) fn pair(pack: &Pack, mesh: u64, pixel: u64) -> Option<Pair> {
 }
 
 fn pair_of(asked: Asked, pack: &Pack, mesh: u64, pixel: u64) -> Option<Pair> {
-    use super::pack::{OWN, OWN_PAIR, OWN_PAIR_WIDE, PACKED, WIDE};
-    // (A program of a group that is off is the translation.)
+    use super::pack::{OWN, OWN_PAIR, PACKED};
+    // (A program of a group that is off is the translation. The wide builds have no forms for pairs: those were not compared.)
     let own = |hash: u64, stage| pack.beside(hash, stage, OWN).filter(|_| asked.stands(hash) == Some(true)).and_then(Result::ok);
     let stands = [own(mesh, Stage::Mesh), own(pixel, Stage::Pixel)];
     let (forms, words) = match (stands[0].is_some(), stands[1].is_some()) {
@@ -294,50 +205,18 @@ fn pair_of(asked: Asked, pack: &Pack, mesh: u64, pixel: u64) -> Option<Pair> {
             return None;
         }
     }
-    let mut codes = [pack.code_beside(mesh, Stage::Mesh, forms[0])?, pack.code_beside(pixel, Stage::Pixel, forms[1])?];
-    let mut stands = stands;
-    if asked.wide_pairs && asked.wide != Wide::No {
-        for (i, (hash, stage)) in [(mesh, Stage::Mesh), (pixel, Stage::Pixel)].into_iter().enumerate().filter(|(i, _)| forms[*i] == OWN_PAIR) {
-            // (It binds what the wide build that stands alone does. The other half stays as it is if it has none.)
-            if let (Some(code), Some(Ok(alone))) = (pack.code_beside(hash, stage, OWN_PAIR_WIDE), pack.beside(hash, stage, WIDE)) {
-                (codes[i], stands[i]) = (code, Some(alone));
-            }
-        }
-    }
+    let codes = [pack.code_beside(mesh, Stage::Mesh, forms[0])?, pack.code_beside(pixel, Stage::Pixel, forms[1])?];
     let fits = values::misfit(&values::handed_on(&codes[0]).ok()?, &values::taken(&codes[1]).ok()?, true).is_none();
     fits.then_some(Pair { codes, stands })
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::super::bindings::tests::{Data, MESH, PIXEL};
     use super::super::pack::tests::pack;
-    use super::super::pack::{OWN, OWN_PAIR, OWN_PAIR_WIDE, PACKED, WIDE};
+    use super::super::pack::{OWN, OWN_PAIR, PACKED, WIDE};
     use super::super::values::tests::{container, value};
     use super::*;
-
-    /// One of [`GROUND`].
-    pub(in crate::render) const GRASS: u64 = GROUND[0];
-
-    thread_local! {
-        /// For this thread, in the place of [`ASKED`].
-        pub(super) static ASKS: std::cell::Cell<Option<Asked>> = const { std::cell::Cell::new(None) };
-    }
-
-    /// As long as it is there, this thread has an NVIDIA card.
-    pub(in crate::render) struct AsIf;
-
-    impl Drop for AsIf {
-        fn drop(&mut self) {
-            ASKS.set(None);
-        }
-    }
-
-    /// ... with these switches.
-    pub(in crate::render) fn as_if(said: &'static [(&str, &str)]) -> AsIf {
-        ASKS.set(Some(says(said)));
-        AsIf
-    }
 
     fn says(all: &'static [(&str, &str)]) -> Asked {
         Asked::of(NVIDIA, false, |name| all.iter().find(|a| a.0 == name).map(|a| a.1.to_owned()))
@@ -351,7 +230,7 @@ pub(super) mod tests {
             assert_eq!(Asked::of(maker, true, |_| Some("all".to_owned())), NONE);
         }
         assert!(key_of(NONE).is_empty() && key_of(says(&[])) != key_of(says(&[("XIAOHU_NATIVE_LEAVES", "0")])) && key_of(says(&[])) == key_of(says(&[("XIAOHU_NATIVE_LEAVES", "1")])));
-        let every = GROUND.into_iter().chain(LIGHT).chain(BONED).chain(BASE).chain(LEAVES.iter().flat_map(|(m, p)| p.iter().copied().chain([*m])));
+        let every = GROUND.into_iter().chain(BONED).chain(BASE).chain(LEAVES.iter().flat_map(|(m, p)| p.iter().copied().chain([*m])));
         for hash in every {
             for stage in [Stage::Mesh, Stage::Pixel, Stage::Compute, Stage::Quad] {
                 assert!(NONE.forms(hash, stage, Some(LEAVES[0].0)).is_empty());
@@ -368,39 +247,17 @@ pub(super) mod tests {
         assert_eq!(forms(says(&[("XIAOHU_NATIVE_GROUND_PLANTS", "0")])), [vec![], own.clone(), own.clone(), wide.clone(), vec![]]);
         assert_eq!(forms(says(&[("XIAOHU_NATIVE_LEAVES", " off ")])), [own.clone(), own.clone(), vec![], wide.clone(), vec![]]);
         assert_eq!(forms(says(&[("XIAOHU_NATIVE_WIDE_LOADS", "0")])), [vec![OWN], vec![OWN], vec![OWN], vec![], vec![]]);
-        assert_eq!(forms(says(&[("XIAOHU_NATIVE_WIDE_LOADS", "all"), ("XIAOHU_NATIVE_BONED_THINGS", "no")])), [own.clone(), vec![], own.clone(), wide.clone(), wide.clone()]);
-        let some = says(&[("XIAOHU_NATIVE_WIDE_LOADS", "915ED81EA580A276, 0000000000000007")]);
-        assert_eq!(forms(some), [own.clone(), own.clone(), own.clone(), wide.clone(), wide]);
-        assert!(some.forms(8, Stage::Compute, None).is_empty() && key_of(some) != key_of(says(&[])));
+        assert_eq!(forms(says(&[("XIAOHU_NATIVE_WIDE_LOADS", "all"), ("XIAOHU_NATIVE_BONED_THINGS", "no")])), [own.clone(), vec![], own.clone(), wide.clone(), wide]);
         // With the quad mask it is always the translation's; and the one that is there for its pair stands behind its mesh program alone.
         assert!(says(&[]).forms(LEAVES[1].1[0], Stage::Quad, Some(LEAVES[1].0)).is_empty());
         assert!(says(&[]).forms(WITH_ITS_PAIR, Stage::Pixel, Some(7)).is_empty() && says(&[]).forms(WITH_ITS_PAIR, Stage::Pixel, None).is_empty());
         assert_eq!(says(&[]).forms(WITH_ITS_PAIR, Stage::Pixel, Some(tree)), [WIDE, OWN]);
     }
 
-    /// The programs written anew are taken if they are asked for, and none of them is of another group.
-    #[test]
-    fn the_programs_written_anew_have_to_be_asked_for() {
-        let forms = |a: Asked| LIGHT.map(|h| a.forms(h, Stage::Compute, None).to_vec());
-        assert_eq!(forms(says(&[])), LIGHT.map(|_| vec![]));
-        assert_eq!(forms(says(&[("XIAOHU_NATIVE_LIGHT_FORMS", "1")])), LIGHT.map(|_| vec![WIDE, OWN]));
-        let others = GROUND.into_iter().chain(BONED).chain(BASE).chain(LEAVES.iter().flat_map(|(m, p)| p.iter().copied().chain([*m])));
-        assert!(others.into_iter().all(|h| !LIGHT.contains(&h)));
-    }
-
-    #[test]
-    fn mesh_programs_are_trimmed_if_that_is_asked_for() {
-        let trims = |said: &'static [(&str, &str)]| says(said).trim;
-        assert!(!trims(&[]) && !trims(&[("XIAOHU_NATIVE_MESH_TRIM", "0")]) && trims(&[("XIAOHU_NATIVE_MESH_TRIM", "1")]) && !NONE.trim);
-        assert!(!Asked::of(0x1002, false, |_| Some("1".to_owned())).trim);
-        assert_ne!(key_of(says(&[])), key_of(says(&[("XIAOHU_NATIVE_MESH_TRIM", "1")])));
-    }
-
     #[test]
     fn under_wine_the_wide_builds_have_to_be_asked_for() {
         let wide = |said: Option<&str>| Asked::of(NVIDIA, true, |name| said.filter(|_| name == "XIAOHU_NATIVE_WIDE_LOADS").map(str::to_owned)).wide;
         assert_eq!([None, Some(""), Some("1"), Some("all"), Some("0")].map(wide), [Wide::No, Wide::No, Wide::Ours, Wide::All, Wide::No]);
-        assert_eq!([Some("915ed81ea580a276"), Some("915ed81e"), Some("915ed81ea580a276,x")].map(wide), [Wide::Also(&[0x915e_d81e_a580_a276]), Wide::No, Wide::No]);
     }
 
     /// Both programs of a pair or neither, and only two that fit.
@@ -429,10 +286,6 @@ pub(super) mod tests {
             programs.push((hash, stage, OWN, bindings.clone(), b"ours".to_vec()));
             programs.push((hash, stage, WIDE, bindings.clone(), b"ours, wide".to_vec()));
             programs.push((hash, stage, OWN_PAIR, if hash == grass { vec![1; 8] } else { vec![] }, words(part, 0xf)));
-            // (The leaf's pixel program has no such build.)
-            if hash != leaf {
-                programs.push((hash, stage, OWN_PAIR_WIDE, vec![], [words(part, 0xf), b"wide".to_vec()].concat()));
-            }
         }
         let pack = pack("nvidia", &programs);
         let all = says(&[("XIAOHU_NATIVE_PAIR_PACK", "1")]);
@@ -444,21 +297,6 @@ pub(super) mod tests {
         assert_eq!((stands(1, 2), stands(grass, 2)), ([None, None], [Some(b"ours".to_vec()), None]));
         assert_eq!(stands(tree, leaf), [Some(b"ours".to_vec()), Some(b"ours".to_vec())]);
         assert!(there(all, grass, 2) && there(all, tree, leaf));
-        // The wide builds of pairs, where there is one, with what the wide build that stands alone binds; not without the wide builds.
-        let wide = says(&[("XIAOHU_NATIVE_PAIR_PACK", "1"), ("XIAOHU_NATIVE_WIDE_PAIRS", "1")]);
-        let of = |asked| pair_of(asked, &pack, tree, leaf).unwrap();
-        assert_eq!(of(wide).stands.map(|p| p.unwrap().code.to_vec()), [b"ours, wide".to_vec(), b"ours".to_vec()]);
-        assert_eq!([of(wide), of(all)].map(|p| p.codes.map(|c| c.ends_with(b"wide"))), [[true, false], [false, false]]);
-        assert!(!of(Asked { wide: Wide::No, ..wide }).codes[0].ends_with(b"wide"));
-        // A switch that is on while the pack has nothing for it is named.
-        let lacks = |said| lacking(says(said), &pack);
-        assert_eq!(lacks(&[]), ["XIAOHU_NATIVE_BONED_THINGS", "XIAOHU_NATIVE_WIDE_LOADS"]);
-        let named = [("XIAOHU_NATIVE_BONED_THINGS", "0"), ("XIAOHU_NATIVE_WIDE_LOADS", "0000000000000063"), ("XIAOHU_NATIVE_LIGHT_FORMS", "1"), ("XIAOHU_NATIVE_WIDE_PAIRS", "1")];
-        assert_eq!(lacks(Box::leak(Box::new(named))), ["XIAOHU_NATIVE_LIGHT_FORMS", "XIAOHU_NATIVE_WIDE_LOADS", "XIAOHU_NATIVE_WIDE_LOADS=0000000000000063"]);
-        assert!(lacking(NONE, &pack).is_empty());
-        // Should the driver not take ours, the usual one runs in its place where it binds the same.
-        let instead = |hash, code: &[u8]| pack.usual_instead(hash, Stage::Mesh, code).map(|c| c.to_vec());
-        assert_eq!((instead(grass, b"ours"), instead(grass, b"title's"), instead(1, b"m")), (Some(b"title's".to_vec()), None, None));
         // A leaf's pair build beside anything else is another form.
         assert!(!there(all, tree, 2) && !there(all, 1, leaf));
         let without = says(&[]);

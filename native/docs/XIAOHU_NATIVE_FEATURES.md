@@ -30,7 +30,7 @@ tests pass, not that it was seen in the game. What other branches bring is named
 | Vibration and trigger strength, Xbox impulse triggers | missing | `gameinput/{vibration,strength}.rs`, `impulse.rs` |
 | Vibration (strengths, switches), key press strength, L2/R2 strength, Xbox impulse triggers | there | added here; no pad was connected, not seen in the game yet |
 | Co-op and multiplayer | nat-coop | `xiaohu-native-coop`, `xiaohu-native-mp` |
-| Update notice | the launcher's | the game's program asks nobody; it only knows its own number (`XIAOHU_NATIVE_BUILD`, in the log's first line and in F1) |
+| Update notice | there | added here; asks only in a program built with a release's name (`XIAOHU_NATIVE_BUILD_ID`) |
 | Log zip from inside the game | nat-size | `xiaohu-native zip-logs` takes the native log too |
 | Ultrawide | nat-size | `mods.rs` says so itself |
 | Settings export and import | missing | |

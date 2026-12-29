@@ -11,7 +11,6 @@ use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU32, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
 };
-use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -523,43 +522,6 @@ struct Gone {
     /// All of its bytes when it was given up: what is counted then is taken off again.
     bytes: u64,
     tex: Arc<Tex>,
-}
-
-/// How often textures went at a frame's end since the start, how long that took the thread that ends it, and the longest (microseconds).
-static WENT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-
-fn went() -> String {
-    let [times, all, longest] = [0, 1, 2].map(|n| WENT[n].load(Relaxed));
-    format!("; they went at {times} frames' ends in {:.1} ms, {:.2} the longest", all as f64 / 1000.0, longest as f64 / 1000.0)
-}
-
-/// Lets textures go that no list and no view has any more. To give memory back can take the driver a while, and whoever ends a frame is one the next one waits
-/// for: with `XIAOHU_NATIVE_PC_RENDER_LET_GO=1` a thread of its own does it. (Off by itself until [`WENT`] has shown that it is worth one. Not where room is
-/// made for others, [`Textures::make_room`]: those have to be gone when that is over.)
-fn let_go(done: Vec<Gone>) {
-    static THREAD: OnceLock<Option<SyncSender<Vec<Gone>>>> = OnceLock::new();
-    if done.is_empty() {
-        return;
-    }
-    let began = Instant::now();
-    let thread = THREAD.get_or_init(|| {
-        if !xiaohu_native_core::switch::on("XIAOHU_NATIVE_PC_RENDER_LET_GO") {
-            return None;
-        }
-        let (to, from) = sync_channel::<Vec<Gone>>(64);
-        let work = move || from.into_iter().for_each(drop);
-        let begun = std::thread::Builder::new().name("pc-let-go".into()).spawn(work);
-        begun.inspect_err(|e| tracing::warn!("PC renderer: no thread to let textures go: {e}")).ok().map(|_| to)
-    });
-    match thread {
-        // (What finds no room comes back in the error, and goes here.)
-        Some(to) => drop(to.try_send(done)),
-        None => drop(done),
-    }
-    let took = began.elapsed().as_micros() as u64;
-    WENT[0].fetch_add(1, Relaxed);
-    WENT[1].fetch_add(took, Relaxed);
-    WENT[2].fetch_max(took, Relaxed);
 }
 
 /// Takes the textures with these numbers out of every view when no list is begun that the card is not through with. An error: it did not come to
@@ -1179,7 +1141,7 @@ impl Textures {
         self.waiting.fetch_sub(done.iter().filter(|g| !g.held).map(|g| g.bytes).sum(), Relaxed);
         self.tell_of_many(done.iter().map(|g| g.bytes).sum());
         // (Freed outside the lock.)
-        let_go(done);
+        drop(done);
         if let Some(now) = stale::frame() {
             self.put_behind(now);
         }
@@ -1297,7 +1259,7 @@ impl Textures {
             c.rows_later.load(Relaxed),
             c.rows_left.load(Relaxed),
             c.left_bytes.load(Relaxed) >> 20,
-            self.old_ones() + &went()
+            self.old_ones()
         )
     }
 }

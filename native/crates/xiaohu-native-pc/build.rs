@@ -213,8 +213,6 @@ impl<'a> Parser<'a> {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(xiaohu_native_profile_train)");
     println!("cargo:rerun-if-env-changed=XIAOHU_NATIVE_PROFILE_TRAIN");
-    // (The version's number: `session::build_name`.)
-    println!("cargo:rerun-if-env-changed=XIAOHU_NATIVE_BUILD");
     if std::env::var("XIAOHU_NATIVE_PROFILE_TRAIN").as_deref() == Ok("1") {
         println!("cargo:rustc-cfg=xiaohu_native_profile_train");
     }

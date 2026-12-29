@@ -36,20 +36,8 @@ use crate::system::window;
 
 /// The buffer of the tables' words: one for every persistent view, twice, and what draws of [`super::space`]'s frames in flight need besides.
 const TABLES: u64 = 64 << 20;
-/// Threads that make pipelines, where nobody says otherwise.
+/// Threads that make pipelines.
 const PIPELINE_THREADS: usize = 8;
-
-/// How many make pipelines, as `XIAOHU_NATIVE_PC_PIPELINE_THREADS` says: a number, or `auto`: half of the processors the game may use, up to
-/// [`PIPELINE_THREADS`]. (With four cores eight threads leave the frame's none while a street comes. But fewer take longer over what a draw waits for, so
-/// `auto` is not by itself until a run on few processors has shown which counts for more.) Of three one is left for what draws wait for
-/// (`Pipelines::with`), so it is never fewer.
-fn pipeline_threads(said: Option<&str>, usable: usize) -> usize {
-    match said.map(str::trim) {
-        Some("auto") => (usable / 2).clamp(3, PIPELINE_THREADS),
-        Some(number) => number.parse::<usize>().ok().filter(|n| (1..=32).contains(n)).unwrap_or(PIPELINE_THREADS),
-        None => PIPELINE_THREADS,
-    }
-}
 /// Threads that lay out textures which came whole with their resource.
 const LOAD_THREADS: usize = 2;
 /// How long a draw waits for its pipeline before it is left out.
@@ -98,17 +86,17 @@ pub(super) fn kept(device: &ID3D12Device, queue: &ID3D12CommandQueue, folder: Op
         };
         // (A process that only compiles may have other company than the game, and it is the game that has to read right.)
         let anew: Option<sampler_places::Anew> = if prepare::only_compiles().is_none() { Some(&mut anew) } else { None };
-        sampler_places::hold(device, queue, folder, anew)?;
+        // (AMD's driver has no such table: a sampler of a program stands in what it compiled. The question wants to the last bit what an NVIDIA card
+        // reads, and with a wrong answer nothing at all would be kept.)
+        if !super::card::is_amds() || std::env::var("XIAOHU_NATIVE_SAMPLER_PLACES").is_ok_and(|v| v.trim() == "1") {
+            sampler_places::hold(device, queue, folder, anew)?;
+        }
         all.ok_or_else(|| "they are open no more".to_owned())
     });
     let compiled = compiled.map_err(say).ok();
     if compiled.is_some() {
         let own = driver::with_its_own(device);
         tracing::info!("PC renderer: compiled pipelines are kept in {}; what Windows and the driver keep of them {own}", folder.display());
-    }
-    // (Such a process draws nothing, and the game may be running beside it.)
-    if prepare::only_compiles().is_some() {
-        return (compiled, None, Drawn::read(folder));
     }
     match Drawn::open(folder) {
         Ok((drawn, before)) => (compiled, Some(drawn), before),
@@ -128,7 +116,10 @@ fn begun_anew(folder: &Path, head: [u8; HEAD]) -> Result<Compiled, String> {
 
 /// The pipelines this driver's compiler crashes on, as far as that is known. The log names them.
 pub(super) fn broken(device: &ID3D12Device, folder: Option<&Path>) -> Option<Broken> {
-    let broken = Broken::open(folder?, &compiled::card(device).ok()?);
+    let mut broken = Broken::open(folder?, &compiled::card(device).ok()?);
+    if super::filling::amds_compiler() {
+        broken = broken.after_play();
+    }
     broken.say();
     Some(broken)
 }
@@ -150,16 +141,10 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     prepare::before_play(&device, places);
     let (compiled, drawn, before) = kept(&device, graphics, folder.as_deref());
     super::rr::made::if_wanted(&places.programs.with_file_name("render.raw.pack"));
-    let mut pack = Pack::open(&places.programs)?.with_others(std::env::var_os("XIAOHU_NATIVE_PC_RENDER_SWAP").map(Into::into));
-    if super::rr::raw_wanted() {
-        pack = pack.with_raw(&places.programs.with_file_name("render.raw.pack"));
-    }
-    let pack = Arc::new(pack.with_more(&places.more()));
+    let pack = Arc::new(Pack::open(&places.programs)?.with_others(std::env::var_os("XIAOHU_NATIVE_PC_RENDER_SWAP").map(Into::into)).with_raw(&places.programs.with_file_name("render.raw.pack")).with_more(&places.more()));
     super::rr::raw_is_there(pack.any_raw());
     let most = std::env::var("XIAOHU_NATIVE_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
-    let threads = pipeline_threads(std::env::var("XIAOHU_NATIVE_PC_PIPELINE_THREADS").ok().as_deref(), xiaohu_native_core::processors::usable());
-    tracing::info!("PC renderer: {threads} threads make pipelines (XIAOHU_NATIVE_PC_PIPELINE_THREADS=auto: by the processors)");
-    let pipelines = Pipelines::with(&device, pack.clone(), threads, compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
+    let pipelines = Pipelines::with(&device, pack.clone(), super::filling::threads_in_play(PIPELINE_THREADS), compiled)?.at_most(most).without(broken(&device, folder.as_deref()).map(|broken| if super::filling::amds_compiler() { broken.in_play() } else { broken })).guarded(without_it);
     let space = Arc::new(Space::new(&device)?);
     let textures = Arc::new(Textures::new(&device)?);
     let tables = Arc::new(space.near(TABLES)?);
@@ -177,10 +162,6 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     }
     let lists = Arc::new(Submission::new(&device, graphics.clone(), space.mapper().clone())?);
     let screen = Arc::new(Screen::new(&device, lists.queue(0).clone(), textures.clone(), Box::new(Asked), |_| window::handle(), crate::panels::over)?);
-    {
-        let screen = Arc::downgrade(&screen);
-        super::reset::screen_is(Box::new(move || screen.upgrade().is_some_and(|screen| screen.makes_room())));
-    }
     // SAFETY: the caller's.
     let engine = unsafe { Engine::at(base) };
     let met = Arc::new(Met::new(pack));
@@ -207,30 +188,13 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         let f = files.clone();
         thread(format!("pc-loads-{i}"), Box::new(move || f.work_loads()))?;
     }
-    {
-        let f = files.clone();
-        thread("pc-keeps".into(), Box::new(move || f.work_keeps()))?;
-    }
     // (The functions in place of its streaming name textures by handles, and write views of them without the device.)
     if !handles::answer(files, Writer::new(views, r.engine.views)) {
         return Err("PC renderer: it is there already".into());
     }
     if let Some(folder) = folder {
-        let (known, r) = (known(places), r.clone());
-        // (Behind what draws wait for, on the threads that make those.)
-        thread("pc-met".into(), Box::new(move || {
-            let make = |of: &_| drop(r.programs.pipelines.prepare(of, false));
-            // (With `XIAOHU_NATIVE_PC_RENDER_RELATIVES=1` one after the other, and the forms that fade.)
-            let one_by_one = super::relative::on().then(|| {
-                let r = r.clone();
-                super::relative::maker(move |of, quad| r.programs.pipelines.prepare(of, quad))
-            });
-            let one_by_one = one_by_one.and_then(|made| made.inspect_err(|e| tracing::warn!("PC renderer: a thread: {e}")).ok());
-            if let Some(make) = &one_by_one {
-                return met.work(&folder, &known, Some(make));
-            }
-            met.work(&folder, &known, if super::met::Met::makes_at_once() { Some(&make) } else { None });
-        }))?;
+        let known = known(places);
+        thread("pc-met".into(), Box::new(move || met.work(&folder, &known)))?;
     }
     {
         let l = lists.clone();
@@ -294,9 +258,12 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
                  disk and {more} find no room",
                 before.len()
             );
-            match driver::wake(&device) {
-                Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),
-                Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
+            // (Not AMD's: this thread is none of those a crash of its may cost.)
+            if !super::filling::amds_compiler() {
+                match driver::wake(&device) {
+                    Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),
+                    Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
+                }
             }
             // (What a draw asked for meanwhile is waited for with them.)
             while r.programs.waiting() > 0 && began.elapsed() < Duration::from_secs(300) {
@@ -305,22 +272,11 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             tracing::info!("PC renderer: what was to be made ahead is there {:.1} s after it was begun; {} still wait", began.elapsed().as_secs_f64(), r.programs.waiting());
             let new = r.programs.keep(&own);
             if new > 0 {
-                tracing::info!("PC renderer: {new} pipelines the last runs met are compiled and kept");
+                let done = if super::filling::amds_compiler() { "wait to be compiled" } else { "are compiled and kept" };
+                tracing::info!("PC renderer: {new} pipelines the last runs met {done}");
             }
-            // (By now the engine has made most of its pipelines, and all when it draws the world: then the rest is known by name.)
-            let mut mirrors = r.programs.mirrors(&before, crate::system::ram::now());
-            let since = Instant::now();
-            while !frames::world_drawn() && since.elapsed() < Duration::from_secs(1800) {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            mirrors += r.programs.mirrors(&before, crate::system::ram::now());
-            tracing::info!("PC renderer: {mirrors} pipelines more are made ahead for the first mirror (XIAOHU_NATIVE_PC_RENDER_MIRRORS_AHEAD=0: none)");
         };
         thread("pc-ahead".into(), Box::new(ahead))?;
-    }
-    if r.programs.brings_neighbours() {
-        let r = r.clone();
-        thread("pc-beside".into(), Box::new(move || r.programs.work_beside()))?;
     }
     super::scribe::start().and_then(|()| super::porter::start()).map_err(|e| format!("PC renderer: a thread: {e}"))?;
     super::looks::start().map_err(|e| format!("PC renderer: a thread: {e}"))?;
@@ -347,12 +303,6 @@ fn alive(beats: &AtomicU64, waiting: u64, since: Option<Instant>) -> Option<Inst
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn threads_for_pipelines_go_by_the_processors_only_when_asked_to() {
-        assert_eq!([4, 6, 8, 12, 16, 32].map(|usable| pipeline_threads(Some(" auto"), usable)), [3, 3, 4, 6, 8, 8]);
-        assert_eq!([None, Some("5"), Some("0"), Some("33"), Some("many")].map(|said| pipeline_threads(said, 4)), [8, 5, 8, 8, 8]);
-    }
 
     #[test]
     fn the_engine_is_told_that_it_gets_on_only_while_pipelines_are_made() {
